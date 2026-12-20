@@ -1,0 +1,470 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../lib/generated/prisma"
+}
+
+// The connection URL lives in prisma.config.ts (CLI) and lib/db.ts (app).
+datasource db {
+  provider = "postgresql"
+}
+
+// ─────────────────────────── Identity ───────────────────────────
+
+model User {
+  id                String         @id @default(cuid())
+  email             String         @unique
+  name              String
+  passwordHash      String
+  isSuperAdmin      Boolean        @default(false)
+  sessionVersion    Int            @default(0) // bump to log out everywhere
+  lastLoginAt       DateTime?
+  /// Set by a platform admin to block sign-in (customer users only).
+  disabledAt        DateTime?
+  /// Email me each follow-up when it comes due.
+  emailReminders    Boolean        @default(true)
+  /// Email me a morning summary of today's and overdue follow-ups.
+  emailDigest       Boolean        @default(true)
+  /// Local date (YYYY-MM-DD) of the last morning summary, so it goes out once a day.
+  lastDigestOn      String         @default("")
+  /// Own WhatsApp number (digits with country code) for follow-up reminders.
+  phone             String         @default("")
+  /// WhatsApp me each follow-up when it comes due (needs phone).
+  whatsappReminders Boolean        @default(false)
+  /// WhatsApp me the morning summary of today's and overdue follow-ups (needs phone).
+  whatsappDigest    Boolean        @default(false)
+  createdAt         DateTime       @default(now())
+  memberships       Membership[]
+  ownedAccounts     Account[]      @relation("AccountOwner")
+  assigned          Contact[]      @relation("Assignee")
+  messages          Message[]      @relation("Sender")
+  tasks             Task[]         @relation("TaskAssignee")
+  appointments      Appointment[]  @relation("AppointmentStaff")
+  tokens            AuthToken[]
+  notifications     Notification[]
+}
+
+/// One-time tokens for password reset. Only a SHA-256 hash is stored.
+model AuthToken {
+  id        String    @id @default(cuid())
+  userId    String
+  type      String // reset
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ─────────────────────────── Billing tenant ───────────────────────────
+
+/// The paying customer. Owns one or more workspaces (agencies: one per client).
+model Account {
+  id                     String      @id @default(cuid())
+  name                   String
+  ownerId                String
+  owner                  User        @relation("AccountOwner", fields: [ownerId], references: [id])
+  plan                   String      @default("trial") // trial | starter | growth | agency
+  status                 String      @default("trialing") // trialing | active | past_due | cancelled | suspended
+  trialEndsAt            DateTime?
+  currentPeriodEnd       DateTime?
+  cancelAtPeriodEnd      Boolean     @default(false)
+  razorpaySubscriptionId String?     @unique
+  pendingPlan            String? // plan chosen at checkout, applied on activation
+  brandName              String? // white-label (agency plan)
+  brandColor             String?
+  createdAt              DateTime    @default(now())
+  workspaces             Workspace[]
+  payments               Payment[]
+  auditLogs              AuditLog[]
+  notes                  AccountNote[]
+}
+
+model Payment {
+  id                String   @id @default(cuid())
+  accountId         String
+  razorpayPaymentId String   @unique
+  amount            Int // smallest currency unit (paise)
+  currency          String   @default("INR")
+  status            String
+  plan              String?
+  createdAt         DateTime @default(now())
+  account           Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  accountId   String
+  workspaceId String?
+  userId      String?
+  userName    String?
+  action      String
+  detail      String   @default("")
+  ip          String?
+  createdAt   DateTime @default(now())
+  account     Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId, createdAt])
+}
+
+/// Internal note about a customer account, written by a platform admin. Customers never see it.
+model AccountNote {
+  id         String   @id @default(cuid())
+  accountId  String
+  authorId   String?
+  authorName String
+  body       String
+  createdAt  DateTime @default(now())
+  account    Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId, createdAt])
+}
+
+/// What platform admins did, across the whole installation (kept even if the target is deleted).
+model AdminEvent {
+  id          String   @id @default(cuid())
+  adminId     String?
+  adminName   String   @default("")
+  action      String
+  targetType  String   @default("") // account | user | admin | system
+  targetId    String?
+  targetLabel String   @default("")
+  detail      String   @default("")
+  ip          String?
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([targetId])
+}
+
+// ─────────────────────────── Workspace ───────────────────────────
+
+/// One business (or one agency client) with its own WhatsApp number.
+model Workspace {
+  id                  String         @id @default(cuid())
+  accountId           String
+  account             Account        @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  name                String
+  createdAt           DateTime       @default(now())
+  waPhoneNumberId     String?        @unique
+  waBusinessAccountId String?
+  waAccessToken       String? // AES-256-GCM encrypted
+  waDisplayNumber     String?
+  /// "signup" (Meta Embedded Signup) or "manual" (IDs and token pasted in).
+  waConnectedVia      String?
+  /// Two-step verification PIN set when Relay registered the number (AES-256-GCM encrypted).
+  waPin               String?
+  /// Meta business portfolio ID, from Embedded Signup.
+  waBusinessId        String?
+  timezone            String         @default("Asia/Kolkata")
+  hoursStart          Int            @default(9)
+  hoursEnd            Int            @default(18)
+  workingDays         String         @default("1,2,3,4,5,6") // 0 = Sunday
+  /// Approved template used for staff follow-up reminders when the 24-hour window is closed.
+  staffTemplateId     String?
+  /// Send WhatsApp reminders to customers before their appointments.
+  apptRemindersOn     Boolean        @default(true)
+  /// Minutes before the appointment, comma-separated, e.g. "1440,120" = 1 day and 2 hours before.
+  apptReminderOffsets String         @default("1440,120")
+  /// Approved template for appointment reminders when the 24-hour window is closed.
+  apptTemplateId      String?
+  appointments        Appointment[]
+  memberships         Membership[]
+  invites             Invite[]
+  contacts            Contact[]
+  messages            Message[]
+  stages              Stage[]
+  templates           Template[]
+  broadcasts          Broadcast[]
+  automations         Automation[]
+  tasks               Task[]
+  quickReplies        QuickReply[]
+  media               Media[]
+  activities          Activity[]
+  notifications       Notification[]
+
+  @@index([accountId])
+}
+
+model Membership {
+  id          String    @id @default(cuid())
+  role        String    @default("agent") // owner | admin | agent
+  createdAt   DateTime  @default(now())
+  userId      String
+  workspaceId String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, workspaceId])
+}
+
+model Invite {
+  id          String    @id @default(cuid())
+  workspaceId String
+  email       String
+  role        String    @default("agent")
+  tokenHash   String    @unique
+  invitedBy   String
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+// ─────────────────────────── CRM ───────────────────────────
+
+model Stage {
+  id          String       @id @default(cuid())
+  name        String
+  position    Int
+  color       String       @default("#64748b")
+  workspaceId String
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  contacts    Contact[]
+  automations Automation[]
+}
+
+/// A contact is also its conversation (one thread per phone number per workspace).
+model Contact {
+  id                 String        @id @default(cuid())
+  workspaceId        String
+  phone              String // digits only, international format without "+"
+  name               String        @default("")
+  email              String        @default("")
+  company            String        @default("")
+  notes              String        @default("")
+  tags               String        @default(",") // ",tag-a,tag-b,"
+  dealValue          Float         @default(0)
+  optedOut           Boolean       @default(false)
+  status             String        @default("open") // open | pending | closed
+  unread             Int           @default(0)
+  lastInboundAt      DateTime?
+  lastMessageAt      DateTime?
+  lastMessagePreview String        @default("")
+  waitingSince       DateTime? // customer message not yet answered by a human
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+  stageId            String?
+  stage              Stage?        @relation(fields: [stageId], references: [id], onDelete: SetNull)
+  assigneeId         String?
+  assignee           User?         @relation("Assignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  workspace          Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  messages           Message[]
+  tasks              Task[]
+  activities         Activity[]
+  appointments       Appointment[]
+
+  @@unique([workspaceId, phone])
+  @@index([workspaceId, lastMessageAt])
+  @@index([workspaceId, status])
+}
+
+model Message {
+  id               String      @id @default(cuid())
+  workspaceId      String
+  contactId        String
+  direction        String // in | out
+  kind             String      @default("text") // text | template | media | note
+  body             String
+  templateName     String?
+  mediaId          String?
+  media            Media?      @relation(fields: [mediaId], references: [id], onDelete: SetNull)
+  waMessageId      String?     @unique
+  status           String      @default("queued") // queued | sent | delivered | read | failed | received | note
+  error            String?
+  responseTimeSecs Int? // for human replies: seconds since the customer started waiting
+  createdAt        DateTime    @default(now())
+  senderId         String?
+  sender           User?       @relation("Sender", fields: [senderId], references: [id], onDelete: SetNull)
+  broadcastId      String?
+  broadcast        Broadcast?  @relation(fields: [broadcastId], references: [id], onDelete: SetNull)
+  automationId     String?
+  /// Set on appointment reminders sent to the customer.
+  appointmentId    String?
+  automation       Automation? @relation(fields: [automationId], references: [id], onDelete: SetNull)
+  /// The message this one quotes (WhatsApp "reply to message").
+  replyToId        String?
+  replyTo          Message?    @relation("Replies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies          Message[]   @relation("Replies")
+  /// Emoji reactions: WhatsApp allows one from the customer and one from the business per message.
+  customerReaction String?
+  teamReaction     String?
+  teamReactionBy   String? // name of the team member who reacted
+  workspace        Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  contact          Contact     @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@index([contactId, createdAt])
+  @@index([workspaceId, createdAt])
+  @@index([broadcastId, status])
+}
+
+/// Files sent or received (stored on the server's uploads volume).
+model Media {
+  id          String      @id @default(cuid())
+  workspaceId String
+  kind        String // image | video | audio | document | sticker
+  mimeType    String
+  fileName    String      @default("")
+  size        Int         @default(0)
+  storageKey  String // path relative to UPLOAD_DIR
+  waMediaId   String? // id from Meta after upload (reusable ~30 days)
+  createdAt   DateTime    @default(now())
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  messages    Message[]
+  broadcasts  Broadcast[]
+}
+
+model Template {
+  id          String      @id @default(cuid())
+  workspaceId String
+  name        String
+  language    String      @default("en_US")
+  category    String      @default("MARKETING") // MARKETING | UTILITY | AUTHENTICATION
+  headerType  String      @default("NONE") // NONE | TEXT | IMAGE | VIDEO | DOCUMENT
+  headerText  String      @default("")
+  body        String
+  footer      String      @default("")
+  buttons     String      @default("[]") // JSON: [{type:"QUICK_REPLY"|"URL"|"PHONE_NUMBER", text, url?, phone?}]
+  status      String      @default("LOCAL") // LOCAL | PENDING | APPROVED | REJECTED | PAUSED
+  createdAt   DateTime    @default(now())
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  broadcasts  Broadcast[]
+
+  @@unique([workspaceId, name, language])
+}
+
+model QuickReply {
+  id          String    @id @default(cuid())
+  workspaceId String
+  shortcut    String
+  body        String
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, shortcut])
+}
+
+model Broadcast {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  name          String
+  templateId    String
+  tag           String    @default("")
+  variables     String    @default("[]")
+  headerMediaId String?
+  headerMedia   Media?    @relation(fields: [headerMediaId], references: [id], onDelete: SetNull)
+  status        String    @default("draft") // scheduled | sending | sent | cancelled | failed
+  total         Int       @default(0)
+  processed     Int       @default(0)
+  scheduledAt   DateTime?
+  createdById   String?
+  createdAt     DateTime  @default(now())
+  sentAt        DateTime?
+  /// Held by the run that is sending it (see lib/jobs.ts processBroadcast).
+  lockedUntil   DateTime?
+  template      Template  @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  messages      Message[]
+}
+
+model Automation {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  name          String
+  trigger       String // keyword | first_message | away
+  keywords      String    @default("")
+  matchType     String    @default("contains") // contains | exact
+  replyText     String    @default("")
+  addTag        String    @default("")
+  stageId       String?
+  stage         Stage?    @relation(fields: [stageId], references: [id], onDelete: SetNull)
+  assignToId    String? // user id, or "round_robin"
+  enabled       Boolean   @default(true)
+  /// Optional: create a follow-up for the contact's owner this many hours after the automation runs.
+  followUpHours Int?
+  followUpTitle String    @default("")
+  runs          Int       @default(0)
+  createdAt     DateTime  @default(now())
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  messages      Message[]
+}
+
+model Task {
+  id          String    @id @default(cuid())
+  workspaceId String
+  contactId   String
+  title       String
+  dueAt       DateTime
+  done        Boolean   @default(false)
+  remindedAt  DateTime? // when the "due now" reminder went out
+  createdAt   DateTime  @default(now())
+  assigneeId  String?
+  assignee    User?     @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  contact     Contact   @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, done, dueAt])
+  @@index([done, remindedAt, dueAt])
+}
+
+/// Customer history: what happened to a contact besides messages (stage moves, assignment, tags, follow-ups…).
+model Activity {
+  id          String    @id @default(cuid())
+  workspaceId String
+  contactId   String
+  userId      String?
+  actor       String    @default("") // who did it: a person's name, or "Automation: <name>"
+  type        String // created | stage | assigned | status | tag_added | tag_removed | task_added | task_done | opted_out | opted_in | deal
+  detail      String    @default("")
+  createdAt   DateTime  @default(now())
+  contact     Contact   @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([contactId, createdAt])
+}
+
+/// In-app notifications for one person (follow-up due, lead assigned to you).
+model Notification {
+  id          String    @id @default(cuid())
+  workspaceId String
+  userId      String
+  type        String // task_due | assigned
+  title       String
+  body        String    @default("")
+  link        String    @default("")
+  readAt      DateTime?
+  createdAt   DateTime  @default(now())
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+}
+
+/// A booking with a customer. WhatsApp reminders go out at the workspace's offsets before startsAt.
+model Appointment {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  contactId      String
+  staffId        String?
+  title          String // e.g. "Haircut", "Site visit", "Cake tasting"
+  startsAt       DateTime
+  durationMin    Int       @default(30)
+  location       String    @default("")
+  notes          String    @default("")
+  status         String    @default("scheduled") // scheduled | confirmed | reschedule | cancelled | completed | no_show
+  /// Offsets (minutes) already handled: sent, or skipped because they had passed when booked.
+  remindersDone  String    @default("")
+  lastRemindedAt DateTime?
+  reminderError  String    @default("")
+  createdById    String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  contact        Contact   @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  staff          User?     @relation("AppointmentStaff", fields: [staffId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, startsAt])
+  @@index([status, startsAt])
+  @@index([contactId, startsAt])
+}

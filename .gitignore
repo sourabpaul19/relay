@@ -1,0 +1,14 @@
+node_modules
+.next
+out
+.env
+*.db
+*.db-journal
+next-env.d.ts
+*.tsbuildinfo
+.pgdata
+uploads
+lib/generated
+
+# Exported guides (screenshots from a local install); share them separately.
+docs/*.pdf

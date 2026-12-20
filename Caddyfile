@@ -1,0 +1,12 @@
+# Caddy gets and renews a free HTTPS certificate for $DOMAIN automatically.
+# Point your domain's DNS A record at this server before starting.
+{$DOMAIN} {
+	encode zstd gzip
+	request_body {
+		max_size 20MB
+	}
+	reverse_proxy app:3000 {
+		# Keep server-sent events (live inbox) streaming.
+		flush_interval -1
+	}
+}

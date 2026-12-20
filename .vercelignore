@@ -1,0 +1,12 @@
+# Not uploaded to Vercel (the build regenerates lib/generated with `prisma generate`).
+node_modules
+.next
+.env
+.env.*
+!.env.example
+.pgdata
+uploads
+backups
+lib/generated
+*.tsbuildinfo
+docs
