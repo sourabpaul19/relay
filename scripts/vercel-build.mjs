@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 
 const env = process.env;
 const missing = [];
-if (!env.DATABASE_URL) {
+if (!env.DATABASE_URL && !env.POSTGRES_URL) {
   missing.push("DATABASE_URL: no database. In Vercel, open Storage, create a Neon Postgres database and connect it to this project.");
 }
 if (!env.AUTH_SECRET || env.AUTH_SECRET.length < 32) {

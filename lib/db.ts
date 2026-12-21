@@ -3,7 +3,8 @@ import { PrismaClient } from "./generated/prisma/client";
 
 function createClient() {
   const adapter = new PrismaPg({
-    connectionString: process.env.DATABASE_URL,
+    // Neon's Vercel integration may name the pooled address POSTGRES_URL instead of DATABASE_URL.
+    connectionString: process.env.DATABASE_URL || process.env.POSTGRES_URL,
     // node-postgres waits forever by default; fail fast like Prisma 6 did.
     connectionTimeoutMillis: 5_000,
     max: Number(process.env.DATABASE_POOL_SIZE) || (process.env.VERCEL ? 5 : 10),

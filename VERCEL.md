@@ -29,7 +29,7 @@ Prices change, so check Vercel's, Neon's and Upstash's pricing pages before you 
 
 All three are under the project's **Storage** tab. Connect each one to the project for **Production** and **Preview**.
 
-1. **Postgres:** create a **Neon** database. It sets `DATABASE_URL` (pooled, used by the app) and `DATABASE_URL_UNPOOLED` (direct, used for migrations).
+1. **Postgres:** create a **Neon** database. It sets `DATABASE_URL` or `POSTGRES_URL` (pooled, used by the app) and `DATABASE_URL_UNPOOLED` (direct, used for migrations). Relay accepts either name, so you don't need to copy anything.
 2. **Blob:** create a **Blob** store. It sets `BLOB_READ_WRITE_TOKEN`. Relay stores every file as private and only serves it to members of the workspace it belongs to.
 3. **Redis:** create an **Upstash Redis** database. Then, in **Settings → Environment Variables**, set `REDIS_URL` to its `rediss://…` address (Upstash shows it as the Redis or TCP connection string), if the integration hasn't already added a variable with that exact name.
 

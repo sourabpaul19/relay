@@ -12,6 +12,12 @@ export default defineConfig({
     // Not env(): `prisma generate` runs during `npm ci` (Docker build, CI) where no database URL is set.
     // Migrations need a direct connection; hosts with a connection pooler (Neon on Vercel) give it
     // separately as DATABASE_URL_UNPOOLED. The app itself uses DATABASE_URL (lib/db.ts).
-    url: process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL || "",
+    // Neon's Vercel integration may use the POSTGRES_* names instead.
+    url:
+      process.env.DATABASE_URL_UNPOOLED ||
+      process.env.POSTGRES_URL_NON_POOLING ||
+      process.env.DATABASE_URL ||
+      process.env.POSTGRES_URL ||
+      "",
   },
 });
