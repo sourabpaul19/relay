@@ -1,0 +1,30 @@
+# Calls Relay's scheduler (/api/cron) every 5 minutes: follow-up and appointment reminders,
+# morning summaries, scheduled broadcasts, and resuming large broadcasts.
+# Needed on Vercel's Hobby plan, whose own cron jobs run only once a day. On Pro, set the
+# schedule in vercel.json to "* * * * *" and delete this file.
+#
+# Setup, in GitHub → Settings → Secrets and variables → Actions:
+#   Secret   CRON_SECRET  the same value as CRON_SECRET in Vercel
+#   Variable RELAY_URL    e.g. https://relay-nine-kappa.vercel.app (no trailing slash)
+# Until both are set, the job does nothing. GitHub may run scheduled jobs a few minutes late.
+name: Scheduler
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Call /api/cron
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          RELAY_URL: ${{ vars.RELAY_URL }}
+        run: |
+          if [ -z "$CRON_SECRET" ] || [ -z "$RELAY_URL" ]; then
+            echo "CRON_SECRET or RELAY_URL isn't set; skipping."
+            exit 0
+          fi
+          curl -fsS --max-time 320 -H "Authorization: Bearer $CRON_SECRET" "$RELAY_URL/api/cron"

@@ -1,6 +1,7 @@
 // Scheduler entry point for hosts without a long-running process (Vercel).
-// Vercel Cron calls it every minute (see vercel.json) with "Authorization: Bearer $CRON_SECRET".
-// Any outside scheduler can call it the same way. It queues due broadcasts, resumes stopped
+// Callers send "Authorization: Bearer $CRON_SECRET": GitHub Actions every 5 minutes
+// (.github/workflows/scheduler.yml, for Vercel's Hobby plan), Vercel Cron (vercel.json: daily on
+// Hobby, every minute on Pro), or any outside scheduler. It queues due broadcasts, resumes stopped
 // ones and sends follow-up, appointment and morning-summary reminders.
 import { timingSafeEqual } from "node:crypto";
 import { runScheduler } from "@/lib/jobs";

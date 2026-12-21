@@ -64,7 +64,7 @@ async function runChecks(): Promise<{ checks: Check[]; dbInfo: { version: string
     const cron = process.env.CRON_SECRET || "";
     checks.push(
       cron.length >= 16
-        ? { group: "Services", name: "Scheduler (Vercel Cron)", level: "ok", text: "CRON_SECRET is set. /api/cron sends reminders and broadcasts every minute.", fix: "If reminders stop, check Vercel → Settings → Cron Jobs." }
+        ? { group: "Services", name: "Scheduler (Vercel Cron)", level: "ok", text: "CRON_SECRET is set, so /api/cron can send reminders and scheduled broadcasts.", fix: "On the Hobby plan, GitHub Actions (Scheduler) calls it every 5 minutes; on Pro, Vercel Cron every minute. If reminders stop, check the one you use." }
         : { group: "Services", name: "Scheduler (Vercel Cron)", level: "bad", text: `CRON_SECRET is ${cron ? "too short" : "not set"}, so the scheduler is refused: no reminders or scheduled broadcasts.`, fix: "Set CRON_SECRET to 16+ random characters and redeploy." }
     );
   } else {

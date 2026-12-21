@@ -113,7 +113,7 @@ Meta limits new customer onboardings to 10 WhatsApp accounts per rolling 7 days 
 Two ways, same code:
 
 - **[DEPLOY.md](DEPLOY.md)**: a VPS with Docker, your domain, `docker compose up -d --build`, and Caddy handles HTTPS. Cheapest to run.
-- **[VERCEL.md](VERCEL.md)**: Vercel with Neon Postgres, Vercel Blob and Upstash Redis. Nothing to maintain; needs Vercel's Pro plan for commercial use.
+- **[VERCEL.md](VERCEL.md)**: Vercel with Neon Postgres, Vercel Blob and Upstash Redis. Nothing to maintain; runs on the free Hobby plan for trying it out, Pro for commercial use.
 
 ## Develop
 

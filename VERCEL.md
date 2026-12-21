@@ -5,15 +5,15 @@ Relay runs on Vercel as well as on a VPS with Docker ([DEPLOY.md](DEPLOY.md)). T
 | | Docker (VPS) | Vercel |
 | --- | --- | --- |
 | Photos, voice notes, documents | `uploads` folder on the server | **Vercel Blob**, private. Browsers upload straight to it (up to 16 MB) |
-| Reminders, morning summaries, scheduled broadcasts | Worker checks every 30 seconds | **Vercel Cron** calls `/api/cron` every minute |
+| Reminders, morning summaries, scheduled broadcasts | Worker checks every 30 seconds | `/api/cron`, called every 5 minutes by GitHub Actions (Hobby plan) or every minute by Vercel Cron (Pro) |
 | Incoming WhatsApp messages | Queued, then handled by the worker | Handled before Relay answers Meta; if that fails, Meta sends it again |
-| Broadcasts | Worker sends them in one go | Sent in runs of up to 4 minutes (about 9,000 messages); the next cron run carries on where it stopped |
+| Broadcasts | Worker sends them in one go | Sent in runs of up to 4 minutes (about 9,000 messages); the next scheduler run carries on where it stopped |
 | Live inbox updates | Redis | **Redis** (Upstash). Each connection is renewed every 5 minutes, without the user noticing |
 | Database | Postgres container | **Neon** Postgres |
 
 ## What you need
 
-- **A Vercel account on the Pro plan.** The free Hobby plan is for non-commercial use only, and it runs cron jobs at most once a day, which isn't enough for reminders. See *On the Hobby plan* below if you want to try it there first.
+- **A Vercel account.** Relay deploys on the free Hobby plan as it is (see *The scheduler* below). Hobby is for non-commercial use only, so move to **Pro** before you charge customers.
 - The code in a **GitHub** repository (easiest), or the Vercel command-line tool.
 - About 30 minutes.
 
@@ -22,8 +22,8 @@ Prices change, so check Vercel's, Neon's and Upstash's pricing pages before you 
 ## 1. Create the project
 
 1. Push the code to a private GitHub repository. `.gitignore` already keeps out `.env`, `uploads` and the local database.
-2. In Vercel: **Add New → Project**, pick the repository, and import it. Vercel recognises Next.js. `vercel.json` sets the build command (`prisma migrate deploy && next build`, so database changes apply on every deploy) and the every-minute cron job.
-3. The first deploy fails because there's no database yet. That's expected.
+2. In Vercel: **Add New → Project**, pick the repository, and import it. Vercel recognises Next.js. `vercel.json` sets the build command (`scripts/vercel-build.mjs`: it checks the settings, applies database changes, then builds) and a daily cron job.
+3. The first deploy fails with "Relay can't be built yet" and a list of what's missing. That's expected: the next two steps add them.
 
 ## 2. Add the storage
 
@@ -41,7 +41,7 @@ In **Settings → Environment Variables**, add these for Production (and Preview
 | --- | --- |
 | `AUTH_SECRET` | 32+ random characters |
 | `ENCRYPTION_KEY` | 32+ random characters, different from `AUTH_SECRET`. Never change it once customers have connected WhatsApp |
-| `CRON_SECRET` | 16+ random characters. Vercel sends it to `/api/cron`; nobody else can trigger the scheduler |
+| `CRON_SECRET` | 16+ random characters. The scheduler sends it to `/api/cron`; nobody else can trigger it |
 | `APP_URL` | `https://your-domain` (leave it out until you add a domain; Relay then uses the `*.vercel.app` address) |
 | `SMTP_URL`, `EMAIL_FROM` | Your email provider |
 | `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `GRAPH_API_VERSION` | As in the README's *Go live with WhatsApp* |
@@ -86,14 +86,21 @@ Open **Admin → System health**. On Vercel it checks the Blob store, Redis and 
 
 1. Send yourself a photo from the inbox (tests Blob uploads).
 2. Reply from your phone (tests the Meta webhook).
-3. Add a follow-up due in two minutes (tests the cron job). **Settings → Cron Jobs** in Vercel shows each run.
+3. Add a follow-up due in five minutes (tests the scheduler).
 
-## On the Hobby plan
+## The scheduler
 
-The Hobby plan doesn't allow a cron job every minute, so the deploy fails with `vercel.json` as it is. To try Relay there anyway:
+Reminders, morning summaries and scheduled broadcasts are sent by `/api/cron`, which needs calling regularly.
 
-1. Delete the `"crons"` line from `vercel.json`.
-2. Use a free outside scheduler (for example cron-job.org) to call `https://your-address/api/cron` every minute with the header `Authorization: Bearer <your CRON_SECRET>`.
+**On the Hobby plan** Vercel runs cron jobs only once a day, so GitHub Actions calls it every 5 minutes instead (`.github/workflows/scheduler.yml`, free for public repositories). In GitHub, open the repository's **Settings → Secrets and variables → Actions**:
+
+1. **Secrets** tab → **New repository secret**: name `CRON_SECRET`, value the same as `CRON_SECRET` in Vercel.
+2. **Variables** tab → **New repository variable**: name `RELAY_URL`, value your address, e.g. `https://relay-nine-kappa.vercel.app` (no `/` at the end).
+3. **Actions** tab → **Scheduler** → **Run workflow** once to check it. Its log shows `{"ok":true,…}`.
+
+GitHub sometimes runs scheduled jobs a few minutes late, so a reminder can arrive up to about 10 minutes after it's due. The daily Vercel cron job is a fallback.
+
+**On Pro**, change the schedule in `vercel.json` to `"* * * * *"` (every minute) and delete `.github/workflows/scheduler.yml`. An outside scheduler such as cron-job.org works too: call `/api/cron` with the header `Authorization: Bearer <your CRON_SECRET>`.
 
 ## Updating
 
@@ -108,8 +115,10 @@ Push to the repository's main branch. Vercel builds it, applies any new database
 
 | What you see | Cause and fix |
 | --- | --- |
+| "Hobby accounts are limited to daily cron jobs" | `vercel.json` asks for every minute. On Hobby keep it daily and use the GitHub scheduler (see *The scheduler*). |
+| "Relay can't be built yet" | The build lists the missing settings. Add them, then redeploy. |
 | Build fails at `prisma migrate deploy` | Neon isn't connected, or `DATABASE_URL_UNPOOLED` is missing for that environment (Production or Preview). |
 | "File storage isn't set up on this server yet" when attaching a file | No Blob store connected. Connect one, then redeploy. |
-| Reminders and scheduled broadcasts never go out | `CRON_SECRET` is missing or under 16 characters, or the cron job is off (**Settings → Cron Jobs**). System health shows which. |
+| Reminders and scheduled broadcasts never go out | `CRON_SECRET` is missing or under 16 characters (System health shows it), or the GitHub scheduler isn't set up: check the **Actions → Scheduler** log. |
 | Other people's messages only appear after a refresh | `REDIS_URL` isn't set or is wrong. System health shows it. |
-| A broadcast stays at "Sending" for a while | Large broadcasts continue each minute. If it hasn't moved for 5 minutes, check the function logs for `/api/cron`. |
+| A broadcast stays at "Sending" for a while | Large broadcasts continue at each scheduler run. If it hasn't moved for 15 minutes, check the function logs for `/api/cron`. |

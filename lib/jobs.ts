@@ -122,7 +122,7 @@ async function sendBroadcast(id: string, deadline: number) {
 
 /**
  * Queues due broadcasts, resumes stopped ones and sends reminders. Runs every 30s in the worker
- * (or the local web process); on Vercel the cron route calls it every minute.
+ * (or the local web process); on Vercel the /api/cron route calls it (every 1–5 minutes).
  */
 export async function runScheduler() {
   await sendDueReminders().catch((e) => console.error("Reminder error", e));
