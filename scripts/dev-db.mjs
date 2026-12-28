@@ -35,10 +35,46 @@ if (!existsSync(data)) {
   if (r.status !== 0) process.exit(r.status ?? 1);
 }
 
-const pg = spawn(exe("postgres"), ["-D", data, "-p", PORT], { stdio: "inherit" });
-console.log(`Postgres starting at postgresql://relay:relay@localhost:${PORT}/relay  (Ctrl+C to stop)`);
-console.log("Then run: npx prisma migrate deploy && npm run db:seed");
-const stop = () => pg.kill("SIGINT");
-process.on("SIGINT", stop);
-process.on("SIGTERM", stop);
-pg.on("exit", (code) => process.exit(code ?? 0));
+const ready = () => {
+  console.log(`Postgres running at postgresql://relay:relay@localhost:${PORT}/relay  (Ctrl+C to stop)`);
+  console.log("First time? Run: npx prisma migrate deploy && npm run db:seed");
+};
+
+if (process.platform === "win32") {
+  // postgres.exe refuses to run from an administrator account. pg_ctl drops those rights first.
+  // stdio is ignored because the server would otherwise inherit, and hold open, our output.
+  const log = path.join(home, "log.txt");
+  const pgCtl = (...args) => spawnSync(exe("pg_ctl"), [...args, "-D", data], { stdio: "ignore" }).status;
+  const running = () => pgCtl("status") === 0;
+
+  if (running()) {
+    console.log("Postgres was already running; using it.");
+  } else if (pgCtl("start", "-w", "-l", log, "-o", `-p ${PORT}`) !== 0) {
+    console.error(`Postgres did not start. See ${log}`);
+    process.exit(1);
+  }
+  ready();
+
+  const stop = () => {
+    pgCtl("stop", "-w", "-m", "fast");
+    // Ctrl+C also reaches Postgres itself, so it may already be gone: check instead of trusting stop.
+    const failed = running();
+    if (failed) console.error(`Postgres did not stop. See ${log}`);
+    process.exit(failed ? 1 : 0);
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  // The server is not our child process, so poll to notice if it stops on its own.
+  setInterval(() => {
+    if (running()) return;
+    console.error(`Postgres stopped. See ${log}`);
+    process.exit(1);
+  }, 5000);
+} else {
+  const pg = spawn(exe("postgres"), ["-D", data, "-p", PORT], { stdio: "inherit" });
+  ready();
+  const stop = () => pg.kill("SIGINT");
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  pg.on("exit", (code) => process.exit(code ?? 0));
+}
