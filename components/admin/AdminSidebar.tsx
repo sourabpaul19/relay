@@ -6,6 +6,7 @@ import { api } from "@/lib/client";
 import { initials } from "@/lib/util";
 import { getThemePref, setThemePref, type ThemePref } from "@/lib/theme";
 import { Icon } from "../Icons";
+import { DrawerClose, MobileBar, useMobileMenu } from "../MobileMenu";
 
 const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "Relay";
 
@@ -13,6 +14,7 @@ type Item = { href: string; label: string; icon: React.ReactNode; count?: number
 
 export default function AdminSidebar({ name, email, attention }: { name: string; email: string; attention: number }) {
   const path = usePathname();
+  const mobile = useMobileMenu(path);
   const router = useRouter();
   const [menu, setMenu] = useState(false);
   const [theme, setTheme] = useState<ThemePref>("system");
@@ -46,6 +48,8 @@ export default function AdminSidebar({ name, email, attention }: { name: string;
     {
       label: "Platform",
       items: [
+        { href: "/admin/plans", label: "Plans", icon: Icon.billing },
+        { href: "/admin/razorpay", label: "Billing settings", icon: Icon.settings },
         { href: "/admin/system", label: "System health", icon: Icon.server },
         { href: "/admin/team", label: "Admin team", icon: Icon.shield },
       ],
@@ -59,25 +63,30 @@ export default function AdminSidebar({ name, email, attention }: { name: string;
   }
 
   return (
-    <aside className="sidebar adm-side">
+    <>
+    <MobileBar menu={mobile} title={`${APP_NAME} admin`} className="adm-side" />
+    <aside id="main-menu" ref={mobile.drawer} className={`sidebar adm-side ${mobile.open ? "open" : ""}`}>
       <div className="brand">
         <div className="brand-mark">{APP_NAME.slice(0, 1)}</div>
         <div className="adm-brand-text">
           {APP_NAME}
           <span>Admin console</span>
         </div>
+        <DrawerClose onClick={mobile.close} />
       </div>
       <form
         className="input-icon adm-side-search"
         onSubmit={(e) => {
           e.preventDefault();
-          if (q.trim()) router.push(`/admin/accounts?q=${encodeURIComponent(q.trim())}`);
+          if (!q.trim()) return;
+          mobile.close();
+          router.push(`/admin/accounts?q=${encodeURIComponent(q.trim())}`);
         }}
       >
         {Icon.search}
         <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find an account or email" aria-label="Find an account or email" />
       </form>
-      <nav className="nav">
+      <nav className="nav" onClick={mobile.close}>
         {groups.map((g, gi) => (
           <div key={gi}>
             {g.label && <div className="nav-label">{g.label}</div>}
@@ -118,5 +127,6 @@ export default function AdminSidebar({ name, email, attention }: { name: string;
         )}
       </div>
     </aside>
+    </>
   );
 }

@@ -1,4 +1,5 @@
 import { handler } from "@/lib/api";
+import { clearCache } from "@/lib/cache";
 import { prisma } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { requireApi } from "@/lib/auth";
@@ -11,5 +12,6 @@ export const DELETE = handler(async (_req, { id }) => {
     data: { status: "cancelled" },
   });
   if (!res.count) throw new HttpError(400, "Only scheduled or in-progress broadcasts can be cancelled.");
+  await clearCache(workspace.id, "stats");
   return { ok: true };
 });

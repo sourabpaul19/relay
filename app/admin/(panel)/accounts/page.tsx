@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import { requireAdminPage } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { getPlan, PLANS } from "@/lib/plans";
+import { loadPlans, planIn } from "@/lib/planStore";
 import { PAGE_SIZE, pageOf } from "@/lib/admin";
 import { ago, displayStatus, fmtDate, inr, STATUS_LABEL, STATUS_TONE } from "@/lib/adminFormat";
 import { Filters } from "@/components/admin/ui";
@@ -47,7 +47,8 @@ export default async function Accounts({ searchParams }: { searchParams: Promise
         ],
       }
     : {};
-  const planWhere: Prisma.AccountWhereInput = params.plan && params.plan in PLANS ? { plan: params.plan } : {};
+  const plans = await loadPlans();
+  const planWhere: Prisma.AccountWhereInput = plans.some((p) => p.id === params.plan) ? { plan: params.plan } : {};
   const where: Prisma.AccountWhereInput = { AND: [search, planWhere, statusWhere(params.status ?? "", now)] };
   const base = { AND: [search, planWhere] };
 
@@ -61,7 +62,7 @@ export default async function Accounts({ searchParams }: { searchParams: Promise
       include: {
         owner: { select: { name: true, email: true, lastLoginAt: true } },
         workspaces: { select: { waPhoneNumberId: true, _count: { select: { memberships: true } } } },
-        payments: { where: { status: "captured" }, select: { amount: true } },
+        payments: { where: { status: "captured", mode: "live" }, select: { amount: true } },
       },
     }),
     prisma.account.groupBy({ by: ["status"], where: base, _count: { _all: true } }),
@@ -99,7 +100,7 @@ export default async function Accounts({ searchParams }: { searchParams: Promise
       <Filters
         search="Search name, email, workspace or WhatsApp number"
         selects={[
-          { name: "plan", label: "Plan", options: [["", "All plans"], ...Object.values(PLANS).map((p) => [p.id, p.name] as [string, string])] },
+          { name: "plan", label: "Plan", options: [["", "All plans"], ...plans.map((p) => [p.id, p.name] as [string, string])] },
           {
             name: "sort",
             label: "Sort",
@@ -126,7 +127,7 @@ export default async function Accounts({ searchParams }: { searchParams: Promise
           <tbody>
             {accounts.map((a) => {
               const st = displayStatus(a);
-              const plan = getPlan(a.plan);
+              const plan = planIn(plans, a.plan);
               const ends = a.status === "trialing" ? a.trialEndsAt : a.currentPeriodEnd;
               const conn = a.workspaces.filter((w) => w.waPhoneNumberId).length;
               return (

@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { APP_NAME, SUPPORT_EMAIL } from "@/lib/brand";
-import { PAID_PLANS, PLANS, TRIAL_DAYS } from "@/lib/plans";
+import { planFeatures, TRIAL_DAYS } from "@/lib/plans";
+import { loadPlans, onSale } from "@/lib/planStore";
 import { SESSION_COOKIE, readSession } from "@/lib/token";
 
 const FEATURES = [
@@ -62,7 +63,7 @@ const FEATURES = [
   },
   {
     title: "Built for agencies",
-    body: "Run every client in its own workspace with its own number and team. White-label the app with your brand on the Agency plan.",
+    body: "Run every client in its own workspace with its own number and team. White-label the app with your brand on plans that include it.",
     icon: "M3 21h18M5 21V7l7-4 7 4v14M9 9h1M14 9h1M9 13h1M14 13h1M9 17h1M14 17h1",
   },
 ];
@@ -250,6 +251,8 @@ function ReportVisual() {
 const VISUALS = { chat: ChatVisual, remind: RemindVisual, report: ReportVisual };
 
 export default async function Landing() {
+  // The rest of the page still works if the database is down.
+  const plans = await loadPlans().then(onSale, (e) => (console.error("Could not load plans", e), []));
   const signedIn = !!(await readSession((await cookies()).get(SESSION_COOKIE)?.value));
   return (
     <div className="landing">
@@ -460,27 +463,26 @@ export default async function Landing() {
       <section id="pricing" className="l-section l-alt">
         <div className="l-wrap">
           <h2 className="l-h2">Simple pricing</h2>
-          <p className="l-sub">Start with a {TRIAL_DAYS}-day free trial. Prices in INR per month, plus GST.</p>
+          <p className="l-sub">Start with a {TRIAL_DAYS}-day free trial. Prices in INR per month{plans.length > 0 && plans.every((p) => p.gst) ? ", plus GST" : ""}.</p>
           <div className="plans">
-            {PAID_PLANS.map((id) => {
-              const p = PLANS[id];
+            {plans.map((p) => {
               return (
-                <div key={id} className={`card plan ${id === "growth" ? "plan-highlight" : ""}`}>
+                <div key={p.id} className={`card plan ${p.popular ? "plan-highlight" : ""}`}>
                   <div className="row">
                     <h3 style={{ margin: 0 }}>{p.name}</h3>
-                    {id === "growth" && <span className="badge green">Most popular</span>}
+                    {p.popular && <span className="badge green">Most popular</span>}
                   </div>
                   <div className="plan-price">
                     ₹{p.price.toLocaleString("en-IN")}
-                    <span className="muted small"> /month</span>
+                    <span className="muted small"> /month{p.gst ? " + GST" : ""}</span>
                   </div>
                   <p className="muted small">{p.tagline}</p>
                   <ul className="ticks">
-                    {p.highlights.map((h) => (
+                    {planFeatures(p).map((h) => (
                       <li key={h}>{h}</li>
                     ))}
                   </ul>
-                  <Link className={`btn ${id === "growth" ? "btn-primary" : ""}`} href={`/signup?plan=${id}`}>
+                  <Link className={`btn ${p.popular ? "btn-primary" : ""}`} href={`/signup?plan=${p.id}`}>
                     Start free trial
                   </Link>
                 </div>

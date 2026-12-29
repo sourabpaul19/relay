@@ -1,4 +1,5 @@
 import { handler, readBody, str } from "@/lib/api";
+import { clearCache } from "@/lib/cache";
 import { prisma } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { requireApi } from "@/lib/auth";
@@ -23,7 +24,7 @@ export const POST = handler(async (req) => {
     orderBy: { position: "asc" },
   });
   const tags = Array.isArray(b.tags) ? b.tags.map((t) => str(t, 40)) : str(b.tags).split(",");
-  return prisma.contact.create({
+  const contact = await prisma.contact.create({
     data: {
       workspaceId: workspace.id,
       phone,
@@ -34,4 +35,6 @@ export const POST = handler(async (req) => {
       stageId: first?.id,
     },
   });
+  await clearCache(workspace.id, "contacts");
+  return contact;
 });

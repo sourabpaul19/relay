@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api, subscribeEvents, uploadMedia, type UploadedMedia } from "@/lib/client";
+import { requestIds } from "@/lib/requestId";
 import { countVars, fmtDateTime, renderTemplate } from "@/lib/util";
 
 type Tpl = { id: string; name: string; body: string; language: string; headerType: string };
@@ -86,6 +87,7 @@ export default function Broadcasts(props: {
   const needsHeader = !!tpl && ["IMAGE", "VIDEO", "DOCUMENT"].includes(tpl.headerType);
   const scheduledAt = when === "later" && at ? new Date(at) : null;
 
+  const [ids] = useState(requestIds);
   async function send() {
     setErr("");
     if (when === "later" && !scheduledAt) return setErr("Pick a date and time.");
@@ -93,14 +95,16 @@ export default function Broadcasts(props: {
     if (!confirm(scheduledAt ? `Schedule "${tpl?.name}" to ${audience} contact(s) for ${scheduledAt.toLocaleString()}?` : `Send "${tpl?.name}" to ${audience} contact(s) now?`)) return;
     setBusy(true);
     try {
-      await api("/api/broadcasts", "POST", {
+      const payload = {
         name,
         templateId: tplId,
         tag,
         variables: vars.slice(0, nVars),
         headerMediaId: header?.id,
         scheduledAt: scheduledAt?.toISOString(),
-      });
+      };
+      await api("/api/broadcasts", "POST", { ...payload, requestId: ids.idFor(payload) });
+      ids.done();
       setHeader(null);
       setWhen("now");
       setAt("");

@@ -5,6 +5,7 @@ import { requireAdminPage } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { hasRedis, redis } from "@/lib/redis";
 import { appUrl } from "@/lib/email";
+import { hasKeys, loadRazorpay, missingParts } from "@/lib/razorpaySettings";
 import { signupConfig } from "@/lib/embeddedSignup";
 import { fmtDateTime } from "@/lib/adminFormat";
 import { Icon } from "@/components/Icons";
@@ -102,7 +103,7 @@ async function runChecks(): Promise<{ checks: Check[]; dbInfo: { version: string
             group: "Security",
             name: "Token encryption key (ENCRYPTION_KEY)",
             level: prod ? "warn" : "ok",
-            text: "Not set, so WhatsApp access tokens are encrypted with AUTH_SECRET instead. That works, but changing AUTH_SECRET later would disconnect every WhatsApp number.",
+            text: "Not set, so WhatsApp access tokens are encrypted with AUTH_SECRET instead. That works, but changing AUTH_SECRET later would disconnect every WhatsApp number and lose saved Razorpay keys.",
             fix: prod ? "Optional: set a separate ENCRYPTION_KEY before the first customer connects WhatsApp. Don't change it once numbers are connected." : undefined,
           }
         : { group: "Security", name: "Token encryption key (ENCRYPTION_KEY)", level: "bad", text: "Neither ENCRYPTION_KEY nor AUTH_SECRET is set, so WhatsApp tokens use a built-in development key.", fix: "Set ENCRYPTION_KEY (32+ characters)." }
@@ -113,19 +114,30 @@ async function runChecks(): Promise<{ checks: Check[]; dbInfo: { version: string
       ? { group: "Integrations", name: "Email (SMTP)", level: "ok", text: `Sending from ${process.env.EMAIL_FROM || "the default address"}.` }
       : { group: "Integrations", name: "Email (SMTP)", level: prod ? "bad" : "warn", text: "Not set. Emails (invites, password links, reminders) are only printed in the server log.", fix: "Set SMTP_URL and EMAIL_FROM." }
   );
-  const rzKeys = set("RAZORPAY_KEY_ID") && set("RAZORPAY_KEY_SECRET");
-  const rzPlans = ["RAZORPAY_PLAN_STARTER", "RAZORPAY_PLAN_GROWTH", "RAZORPAY_PLAN_AGENCY"].filter(set).length;
-  checks.push(
-    !rzKeys
-      ? { group: "Integrations", name: "Razorpay billing", level: "warn", text: "API keys not set. Customers can't subscribe; use Grant paid days for manual payments.", fix: "Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET." }
-      : rzPlans < 3 || !set("RAZORPAY_WEBHOOK_SECRET")
-        ? { group: "Integrations", name: "Razorpay billing", level: "warn", text: `Keys set${rzKeys && process.env.RAZORPAY_KEY_ID!.startsWith("rzp_test") ? " (test mode)" : ""}, but ${rzPlans} of 3 plan IDs${set("RAZORPAY_WEBHOOK_SECRET") ? "" : " and no webhook secret"}.`, fix: `Webhook URL: ${appUrl()}/api/webhooks/razorpay` }
-        : { group: "Integrations", name: "Razorpay billing", level: "ok", text: `Keys, 3 plans and webhook secret set${process.env.RAZORPAY_KEY_ID!.startsWith("rzp_test") ? " · test mode" : " · live mode"}.`, fix: `Webhook URL: ${appUrl()}/api/webhooks/razorpay` }
-  );
+  try {
+    const rz = await loadRazorpay();
+    const cfg = rz[rz.active];
+    const missing = missingParts(cfg);
+    const name = `Razorpay billing (${rz.active} mode)`;
+    const fix = "Open Billing settings in this console.";
+    checks.push(
+      cfg.unreadable
+        ? { group: "Integrations", name, level: "bad", text: "The saved keys can't be read, because the server's encryption key was changed.", fix: "Enter them again in Billing settings." }
+        : !hasKeys(cfg)
+          ? { group: "Integrations", name, level: "warn", text: "API keys not set. Customers can't subscribe; use Grant paid days for manual payments.", fix }
+          : missing.length
+            ? { group: "Integrations", name, level: "warn", text: `Still missing: ${missing.join(", ")}.`, fix }
+            : prod && rz.active === "test"
+              ? { group: "Integrations", name, level: "warn", text: "Set up, but in test mode: only the testers you listed can pay, and no real money is taken.", fix }
+              : { group: "Integrations", name, level: "ok", text: "Keys, webhook secret and all 3 plans are set.", fix: `Webhook URL: ${appUrl()}/api/webhooks/razorpay` }
+    );
+  } catch {
+    checks.push({ group: "Integrations", name: "Razorpay billing", level: "bad", text: "Couldn't read the billing settings from the database." });
+  }
   checks.push(
     set("WHATSAPP_VERIFY_TOKEN") && set("WHATSAPP_APP_SECRET")
-      ? { group: "Integrations", name: "WhatsApp webhook", level: "ok", text: `Verify token and app secret set · Graph API ${process.env.GRAPH_API_VERSION || "default version"}.`, fix: `Callback URL: ${appUrl()}/api/webhooks/whatsapp` }
-      : { group: "Integrations", name: "WhatsApp webhook", level: "warn", text: "WHATSAPP_VERIFY_TOKEN or WHATSAPP_APP_SECRET isn't set, so Meta can't deliver messages.", fix: `Callback URL: ${appUrl()}/api/webhooks/whatsapp` }
+      ? { group: "Integrations", name: "WhatsApp webhook (your Meta app)", level: "ok", text: `Verify token and app secret set · Graph API ${process.env.GRAPH_API_VERSION || "default version"}.`, fix: `Callback URL: ${appUrl()}/api/webhooks/whatsapp` }
+      : { group: "Integrations", name: "WhatsApp webhook (your Meta app)", level: "warn", text: "WHATSAPP_VERIFY_TOKEN or WHATSAPP_APP_SECRET isn't set. Only customers who set up their own Meta app in Settings receive messages.", fix: `Callback URL: ${appUrl()}/api/webhooks/whatsapp` }
   );
   checks.push(
     signupConfig()

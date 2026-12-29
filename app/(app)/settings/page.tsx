@@ -1,20 +1,19 @@
-import { headers } from "next/headers";
 import Settings from "@/components/Settings";
 import { isAdmin, requirePage } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { isLive } from "@/lib/whatsapp";
 import { signupConfig } from "@/lib/embeddedSignup";
-import { getPlan } from "@/lib/plans";
+import { getPlan } from "@/lib/planStore";
 import { parseOffsets } from "@/lib/appointments";
+import { appUrl } from "@/lib/email";
+import { workspaceVerifyToken } from "@/lib/webhookIntake";
 
 export const metadata = { title: "Settings" };
 
 export default async function SettingsPage() {
   const { workspace, membership, user, account } = await requirePage();
   const isOwner = account.ownerId === user.id;
-  const h = await headers();
-  const host = h.get("x-forwarded-host") ?? h.get("host") ?? "localhost:3000";
-  const proto = h.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https");
+  const canEdit = isAdmin(membership.role);
 
   const [stages, members, invites, logs, templates] = await Promise.all([
     prisma.stage.findMany({ where: { workspaceId: workspace.id }, orderBy: { position: "asc" } }),
@@ -42,7 +41,7 @@ export default async function SettingsPage() {
 
   return (
     <Settings
-      canEdit={isAdmin(membership.role)}
+      canEdit={canEdit}
       meId={user.id}
       // Never send the access token to the browser, only whether one is saved.
       ws={{
@@ -60,16 +59,20 @@ export default async function SettingsPage() {
       }}
       signup={signupConfig()}
       webhook={{
-        url: `${proto}://${host}/api/webhooks/whatsapp`,
-        verifyTokenSet: !!process.env.WHATSAPP_VERIFY_TOKEN,
-        appSecretSet: !!process.env.WHATSAPP_APP_SECRET,
+        // This workspace's own address and token, for customers who use their own Meta app.
+        url: `${appUrl()}/api/webhooks/whatsapp/${workspace.id}`,
+        verifyToken: canEdit ? workspaceVerifyToken(workspace.id) : "",
+        hasSecret: !!workspace.waAppSecret,
+        verifiedAt: workspace.waWebhookVerifiedAt?.toISOString() ?? null,
+        lastAt: workspace.waWebhookLastAt?.toISOString() ?? null,
+        platformApp: !!(process.env.WHATSAPP_VERIFY_TOKEN && process.env.WHATSAPP_APP_SECRET),
       }}
       stages={stages.map((s) => ({ id: s.id, name: s.name, color: s.color }))}
       members={members.map((m) => ({ id: m.id, userId: m.userId, role: m.role, name: m.user.name, email: m.user.email }))}
       invites={invites.map((i) => ({ id: i.id, email: i.email, role: i.role, expiresAt: i.expiresAt.toISOString() }))}
       account={
         isOwner
-          ? { name: account.name, brandName: account.brandName ?? "", brandColor: account.brandColor ?? "", whiteLabel: getPlan(account.plan).whiteLabel }
+          ? { name: account.name, brandName: account.brandName ?? "", brandColor: account.brandColor ?? "", whiteLabel: (await getPlan(account.plan)).whiteLabel }
           : null
       }
       templates={templates.map((t) => ({ id: t.id, name: t.name, status: t.status, category: t.category, body: t.body, usable: t.headerType === "NONE" || t.headerType === "TEXT" }))}

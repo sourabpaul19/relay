@@ -45,6 +45,9 @@ export const POST = handler(async (req) => {
       waPin: encrypt(r.pin),
       waDisplayNumber: r.displayNumber || workspace.waDisplayNumber,
       waConnectedVia: "signup",
+      waAppSecret: null, // the platform's Meta app delivers this number's messages now
+      waWebhookVerifiedAt: null,
+      waWebhookLastAt: null,
     },
   });
   await audit({

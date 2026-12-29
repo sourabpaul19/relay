@@ -1,4 +1,6 @@
 // Job handlers, shared by the BullMQ worker and the in-process fallback.
+import { retryCancellations } from "./billing";
+import { clearCache } from "./cache";
 import { prisma } from "./db";
 import { publish } from "./events";
 import { MEDIA_HEADERS, personalize, sendTemplate } from "./messaging";
@@ -19,8 +21,10 @@ export const jobBudgetMs = () =>
 
 export async function runJob<N extends JobName>(name: N, data: JobMap[N]) {
   switch (name) {
-    case "whatsapp.webhook":
-      return processWhatsAppPayload((data as JobMap["whatsapp.webhook"]).payload as WaPayload);
+    case "whatsapp.webhook": {
+      const { payload, workspaceId } = data as JobMap["whatsapp.webhook"];
+      return processWhatsAppPayload(payload as WaPayload, workspaceId);
+    }
     case "broadcast.send":
       return processBroadcast((data as JobMap["broadcast.send"]).broadcastId, { deadline: Date.now() + jobBudgetMs() });
   }
@@ -70,6 +74,7 @@ async function sendBroadcast(id: string, deadline: number) {
   const ws = b.workspace;
   if (!accountAccess(ws.account).active) {
     await prisma.broadcast.update({ where: { id }, data: { status: "failed", lockedUntil: null } });
+    await clearCache(ws.id, "stats");
     return "failed" as const;
   }
 
@@ -92,6 +97,7 @@ async function sendBroadcast(id: string, deadline: number) {
   const todo = contacts.filter((c) => !done.has(c.id));
   let processed = done.size;
   await prisma.broadcast.update({ where: { id }, data: { total: contacts.length, processed } });
+  await clearCache(ws.id, "stats"); // each send below clears it again
 
   for (let i = 0; i < todo.length; i += BATCH) {
     const current = await prisma.broadcast.findUnique({ where: { id }, select: { status: true } });
@@ -116,6 +122,7 @@ async function sendBroadcast(id: string, deadline: number) {
     if (i + BATCH < todo.length) await sleep(BATCH_PAUSE_MS);
   }
   await prisma.broadcast.update({ where: { id }, data: { status: "sent", sentAt: new Date(), processed, lockedUntil: null } });
+  await clearCache(ws.id, "stats");
   publish({ workspaceId: ws.id, type: "broadcast" });
   return "sent" as const;
 }
@@ -128,14 +135,17 @@ export async function runScheduler() {
   await sendDueReminders().catch((e) => console.error("Reminder error", e));
   await sendMorningDigests().catch((e) => console.error("Morning summary error", e));
   await sendDueAppointmentReminders().catch((e) => console.error("Appointment reminder error", e));
+  await retryCancellations().catch((e) => console.error("Subscription cancel error", e));
   const due = await prisma.broadcast.findMany({
     where: { status: "scheduled", scheduledAt: { lte: new Date() } },
-    select: { id: true },
+    select: { id: true, workspaceId: true },
     take: 50,
   });
-  for (const { id } of due) {
+  for (const { id, workspaceId } of due) {
     const ok = await prisma.broadcast.updateMany({ where: { id, status: "scheduled" }, data: { status: "queued" } });
-    if (ok.count) await enqueue("broadcast.send", { broadcastId: id }, { jobId: `broadcast-${id}` });
+    if (!ok.count) continue;
+    await clearCache(workspaceId, "stats");
+    await enqueue("broadcast.send", { broadcastId: id }, { jobId: `broadcast-${id}` });
   }
   // Broadcasts a run left unfinished (time limit, crash): nobody holds them, so carry on.
   // A minute's grace stops this racing a run that was only just queued.

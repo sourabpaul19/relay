@@ -1,5 +1,6 @@
 // CSV import. Columns: phone, name, email, company, tags (tags separated by ";").
 import { handler, readBody, str } from "@/lib/api";
+import { clearCache } from "@/lib/cache";
 import { prisma } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { requireApi } from "@/lib/auth";
@@ -83,43 +84,48 @@ export const POST = handler(async (req) => {
   let created = 0;
   let updated = 0;
   let skipped = 0;
-  for (const r of rows) {
-    const get = (i: number) => (i >= 0 ? (r[i] ?? "").trim() : "");
-    const phone = normalizePhone(get(cols.phone));
-    if (!validPhone(phone)) {
-      skipped++;
-      continue;
+  try {
+    for (const r of rows) {
+      const get = (i: number) => (i >= 0 ? (r[i] ?? "").trim() : "");
+      const phone = normalizePhone(get(cols.phone));
+      if (!validPhone(phone)) {
+        skipped++;
+        continue;
+      }
+      const newTags = get(cols.tags).split(/[;|]/);
+      const existing = existingPhones.has(phone)
+        ? await prisma.contact.findUnique({ where: { workspaceId_phone: { workspaceId: workspace.id, phone } } })
+        : null;
+      if (existing) {
+        await prisma.contact.update({
+          where: { id: existing.id },
+          data: {
+            name: existing.name || get(cols.name),
+            email: existing.email || get(cols.email),
+            company: existing.company || get(cols.company),
+            tags: serializeTags([...parseTags(existing.tags), ...newTags]),
+          },
+        });
+        updated++;
+      } else {
+        await prisma.contact.create({
+          data: {
+            workspaceId: workspace.id,
+            phone,
+            name: get(cols.name).slice(0, 100),
+            email: get(cols.email).slice(0, 200),
+            company: get(cols.company).slice(0, 100),
+            tags: serializeTags(newTags),
+            stageId: first?.id,
+          },
+        });
+        existingPhones.add(phone);
+        created++;
+      }
     }
-    const newTags = get(cols.tags).split(/[;|]/);
-    const existing = existingPhones.has(phone)
-      ? await prisma.contact.findUnique({ where: { workspaceId_phone: { workspaceId: workspace.id, phone } } })
-      : null;
-    if (existing) {
-      await prisma.contact.update({
-        where: { id: existing.id },
-        data: {
-          name: existing.name || get(cols.name),
-          email: existing.email || get(cols.email),
-          company: existing.company || get(cols.company),
-          tags: serializeTags([...parseTags(existing.tags), ...newTags]),
-        },
-      });
-      updated++;
-    } else {
-      await prisma.contact.create({
-        data: {
-          workspaceId: workspace.id,
-          phone,
-          name: get(cols.name).slice(0, 100),
-          email: get(cols.email).slice(0, 200),
-          company: get(cols.company).slice(0, 100),
-          tags: serializeTags(newTags),
-          stageId: first?.id,
-        },
-      });
-      existingPhones.add(phone);
-      created++;
-    }
+  } finally {
+    // Also when a row fails: the rows before it are already saved.
+    await clearCache(workspace.id, "contacts");
   }
   await audit({ accountId: account.id, workspaceId: workspace.id, user, action: "contacts.imported", detail: `${created} new, ${updated} updated`, req });
   return { created, updated, skipped };

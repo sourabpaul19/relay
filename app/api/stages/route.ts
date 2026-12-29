@@ -1,4 +1,5 @@
 import { handler, readBody, str } from "@/lib/api";
+import { clearCache } from "@/lib/cache";
 import { prisma } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { requireApi } from "@/lib/auth";
@@ -12,7 +13,7 @@ export const POST = handler(async (req) => {
     where: { workspaceId: workspace.id },
     orderBy: { position: "desc" },
   });
-  return prisma.stage.create({
+  const stage = await prisma.stage.create({
     data: {
       workspaceId: workspace.id,
       name,
@@ -20,4 +21,6 @@ export const POST = handler(async (req) => {
       position: (last?.position ?? -1) + 1,
     },
   });
+  await clearCache(workspace.id, "stats");
+  return stage;
 });

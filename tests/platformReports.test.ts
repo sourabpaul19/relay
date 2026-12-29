@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import { expect } from "./expect";
+import type { Plan } from "@/lib/plans";
 import { computePlatformReport, monthKey, monthList, monthStart, parseMonths, type RawAccount, type RawInput } from "@/lib/platformReports";
 
 const DAY = 86400000;
@@ -21,7 +22,13 @@ const acct = (o: Partial<RawAccount> & { id: string }): RawAccount => ({
   seats: 1,
   ...o,
 });
+const plan = (id: string, price: number, workspaces: number, seats: number, contacts: number, broadcastsPerMonth: number): Plan => ({
+  id, name: id[0].toUpperCase() + id.slice(1), price, gst: true, tagline: "", limits: { workspaces, seats, contacts, broadcastsPerMonth },
+  whiteLabel: id === "agency", extras: [], popular: false, active: true,
+});
+const plans = [plan("trial", 0, 1, 3, 500, 500), plan("starter", 999, 1, 3, 2000, 5000), plan("growth", 2499, 3, 10, 15000, 30000), plan("agency", 6999, 25, 50, 100000, 200000)];
 const input = (o: Partial<RawInput>): RawInput => ({
+  plans,
   accounts: [],
   payments: [],
   messages: [],
@@ -50,6 +57,14 @@ describe("month helpers", () => {
 });
 
 describe("computePlatformReport", () => {
+  it("doesn't count test-mode subscriptions as paying", () => {
+    const r = computePlatformReport(input({ accounts: [acct({ id: "t", plan: "growth", status: "active", test: true })] }), now, 6);
+    expect(r.totals.mrr).toBe(0);
+  });
+  it("counts what a subscriber really pays, not today's price", () => {
+    const r = computePlatformReport(input({ accounts: [acct({ id: "o", plan: "growth", status: "active", pays: 1999 }), acct({ id: "n", plan: "growth", status: "active" })] }), now, 6);
+    expect(r.totals.mrr).toBe(1999 + 2499);
+  });
   const raw = input({
     accounts: [
       acct({ id: "a", plan: "growth", status: "active", createdAt: ago(200) }),

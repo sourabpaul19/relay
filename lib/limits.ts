@@ -1,7 +1,8 @@
 import type { Account } from "./generated/prisma/client";
 import { prisma } from "./db";
 import { HttpError } from "./errors";
-import { accountAccess, getPlan } from "./plans";
+import { accountAccess } from "./plans";
+import { getPlan } from "./planStore";
 
 export function assertActive(account: Account) {
   const a = accountAccess(account);
@@ -52,7 +53,7 @@ const LABEL: Record<LimitKey, [string, string]> = {
 
 /** Throws 402 if adding `adding` would exceed the account's plan limit. */
 export async function assertLimit(account: Account, key: LimitKey, adding = 1) {
-  const plan = getPlan(account.plan);
+  const plan = await getPlan(account.plan);
   const used = (await usage(account.id))[key];
   const limit = plan.limits[key];
   if (used + adding > limit) {

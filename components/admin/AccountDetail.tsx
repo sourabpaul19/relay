@@ -5,7 +5,6 @@ import { Icon } from "../Icons";
 import { Modal, RowMenu, toast, useAdminAction } from "./ui";
 import { ago, fmtDate } from "@/lib/adminFormat";
 
-const PLAN_OPTIONS: [string, string][] = [["trial", "Free trial"], ["starter", "Starter · ₹999"], ["growth", "Growth · ₹2,499"], ["agency", "Agency · ₹6,999"]];
 const STATUS_OPTIONS: [string, string][] = [["trialing", "Trial"], ["active", "Active"], ["past_due", "Payment failed"], ["cancelled", "Cancelled"], ["suspended", "Suspended"]];
 const DAY = 86400_000;
 
@@ -26,7 +25,7 @@ function DayPicker({ value, onChange, presets }: { value: number; onChange: (n: 
   );
 }
 
-export function AccountActions({ account: a }: { account: Acc }) {
+export function AccountActions({ account: a, plans }: { account: Acc; plans: { id: string; name: string }[] }) {
   const router = useRouter();
   const { busy, run } = useAdminAction();
   const [open, setOpen] = useState<Dialog>(null);
@@ -34,7 +33,7 @@ export function AccountActions({ account: a }: { account: Acc }) {
   const [status, setStatus] = useState(a.status);
   const [reason, setReason] = useState("");
   const [days, setDays] = useState(7);
-  const [grantPlan, setGrantPlan] = useState(a.plan === "trial" ? "starter" : a.plan);
+  const [grantPlan, setGrantPlan] = useState(a.plan === "trial" ? plans.find((p) => p.id !== "trial")?.id ?? "" : a.plan);
   const [name, setName] = useState(a.name);
   const [confirmName, setConfirmName] = useState("");
 
@@ -76,7 +75,7 @@ export function AccountActions({ account: a }: { account: Acc }) {
           <div className="grid2">
             <label className="field">Plan
               <select className="select" value={plan} onChange={(e) => setPlan(e.target.value)}>
-                {PLAN_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                {plans.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
             </label>
             <label className="field">Status
@@ -112,7 +111,7 @@ export function AccountActions({ account: a }: { account: Acc }) {
         <Modal title="Grant paid days" sub="For payments outside Razorpay, such as a bank transfer or UPI to your account. The account becomes active until the date below." onClose={close}>
           <label className="field">Plan
             <select className="select" value={grantPlan} onChange={(e) => setGrantPlan(e.target.value)}>
-              {PLAN_OPTIONS.filter(([v]) => v !== "trial").map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              {plans.filter((p) => p.id !== "trial").map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           </label>
           <DayPicker value={days} onChange={setDays} presets={[30, 90, 365]} />
@@ -128,6 +127,7 @@ export function AccountActions({ account: a }: { account: Acc }) {
 
       {open === "suspend" && (
         <Modal title={`Suspend ${a.name}?`} sub={`Its ${a.users} team member${a.users === 1 ? "" : "s"} can still sign in and see their data, but nothing can be sent until you reactivate it.`} onClose={close}>
+          {a.liveSubscription && <div className="notice">Razorpay keeps charging this account&apos;s subscription. To stop that, cancel the subscription in the Razorpay dashboard too.</div>}
           <label className="field">Reason (required, kept in the log)
             <textarea className="textarea" rows={3} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Spam complaints from recipients" />
           </label>

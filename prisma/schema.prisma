@@ -63,14 +63,16 @@ model Account {
   name                   String
   ownerId                String
   owner                  User        @relation("AccountOwner", fields: [ownerId], references: [id])
-  plan                   String      @default("trial") // trial | starter | growth | agency
+  plan                   String      @default("trial") // a Plan id
   status                 String      @default("trialing") // trialing | active | past_due | cancelled | suspended
   trialEndsAt            DateTime?
   currentPeriodEnd       DateTime?
   cancelAtPeriodEnd      Boolean     @default(false)
   razorpaySubscriptionId String?     @unique
+  razorpayMode           String? // test | live: which keys the subscription was made with (null = made before this was recorded)
+  razorpayPlanId         String? // the Razorpay plan (so the price) the subscription is on
   pendingPlan            String? // plan chosen at checkout, applied on activation
-  brandName              String? // white-label (agency plan)
+  brandName              String? // white-label (plans that include it)
   brandColor             String?
   createdAt              DateTime    @default(now())
   workspaces             Workspace[]
@@ -87,8 +89,70 @@ model Payment {
   currency          String   @default("INR")
   status            String
   plan              String?
+  mode              String   @default("live") // test | live; test payments never count as revenue
   createdAt         DateTime @default(now())
   account           Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+}
+
+/// Razorpay keys entered in the admin console, one row per mode. Secrets are AES-256-GCM encrypted.
+model RazorpayKeys {
+  mode          String   @id // test | live
+  keyId         String
+  keySecret     String
+  webhookSecret String?
+  updatedAt     DateTime @updatedAt
+}
+
+/// Subscription plans, edited in the admin console. "trial" is what new accounts start on; it is never sold.
+model Plan {
+  id            String         @id
+  name          String
+  tagline       String         @default("")
+  price         Int // rupees a month, before GST when `gst` is on
+  gst           Boolean        @default(true) // add 18% GST to what Razorpay charges
+  maxWorkspaces Int
+  maxSeats      Int // distinct team members across all workspaces
+  maxContacts   Int // across all workspaces
+  maxBroadcasts Int // broadcast messages per calendar month
+  whiteLabel    Boolean        @default(false)
+  extras        String[]       @default([]) // lines on the plan card after the limits
+  popular       Boolean        @default(false)
+  active        Boolean        @default(true) // on sale; accounts on a hidden plan keep it
+  sort          Int            @default(0)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @default(now()) @updatedAt
+  razorpayPlans RazorpayPlan[]
+}
+
+/// A plan as created in Razorpay, one per price (see lib/razorpayPlans.ts).
+model RazorpayPlan {
+  id        String   @id // plan_…
+  mode      String // test | live
+  keyId     String // the key it was last seen with
+  planId    String
+  price     Int // the plan's price in rupees at the time
+  amount    Int // paise charged each month
+  createdAt DateTime @default(now())
+  plan      Plan     @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@index([mode, planId, amount])
+}
+
+/// A subscription swapped for a new one; cancelledAt is empty until Razorpay confirms it stopped billing.
+model ReplacedSubscription {
+  id          String    @id // sub_…
+  accountId   String
+  mode        String
+  cancelledAt DateTime?
+  triedAt     DateTime  @default(now())
+  createdAt   DateTime  @default(now())
+}
+
+/// Small platform-wide settings (see lib/razorpaySettings.ts).
+model PlatformSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
 }
 
 model AuditLog {
@@ -149,6 +213,11 @@ model Workspace {
   waBusinessAccountId String?
   waAccessToken       String? // AES-256-GCM encrypted
   waDisplayNumber     String?
+  /// App secret of the customer's own Meta app (AES-256-GCM encrypted). Checks webhooks sent to their own address.
+  waAppSecret         String?
+  /// When Meta last confirmed the workspace's own webhook address, and when a webhook last arrived.
+  waWebhookVerifiedAt DateTime?
+  waWebhookLastAt     DateTime?
   /// "signup" (Meta Embedded Signup) or "manual" (IDs and token pasted in).
   waConnectedVia      String?
   /// Two-step verification PIN set when Relay registered the number (AES-256-GCM encrypted).
@@ -258,6 +327,8 @@ model Contact {
   @@unique([workspaceId, phone])
   @@index([workspaceId, lastMessageAt])
   @@index([workspaceId, status])
+  // Migration 0012 also adds "Contact_workspaceId_unread_idx" (workspaceId, only where unread > 0).
+  // Prisma cannot describe partial indexes here without a preview feature, so it lives in SQL only.
 }
 
 model Message {
@@ -271,6 +342,8 @@ model Message {
   mediaId          String?
   media            Media?      @relation(fields: [mediaId], references: [id], onDelete: SetNull)
   waMessageId      String?     @unique
+  /// Made by the browser for each send, so a repeated request does not send twice.
+  requestId        String?
   status           String      @default("queued") // queued | sent | delivered | read | failed | received | note
   error            String?
   responseTimeSecs Int? // for human replies: seconds since the customer started waiting
@@ -294,9 +367,11 @@ model Message {
   workspace        Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   contact          Contact     @relation(fields: [contactId], references: [id], onDelete: Cascade)
 
+  @@unique([workspaceId, requestId])
   @@index([contactId, createdAt])
   @@index([workspaceId, createdAt])
   @@index([broadcastId, status])
+  @@index([createdAt], type: Brin)
 }
 
 /// Files sent or received (stored on the server's uploads volume).
@@ -363,9 +438,13 @@ model Broadcast {
   sentAt        DateTime?
   /// Held by the run that is sending it (see lib/jobs.ts processBroadcast).
   lockedUntil   DateTime?
+  /// Made by the browser for each broadcast, so a repeated request does not create a second one.
+  requestId     String?
   template      Template  @relation(fields: [templateId], references: [id], onDelete: Cascade)
   workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   messages      Message[]
+
+  @@unique([workspaceId, requestId])
 }
 
 model Automation {

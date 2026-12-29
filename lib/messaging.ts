@@ -1,6 +1,7 @@
 // Core messaging engine: outbound sends, inbound handling, status updates, automations.
 import type { Account, Automation, Contact, Media, Message, Template, Workspace } from "./generated/prisma/client";
 import { logActivity, logContactChanges } from "./activity";
+import { clearCache } from "./cache";
 import { prisma } from "./db";
 import { HttpError } from "./errors";
 import * as wa from "./whatsapp";
@@ -53,6 +54,8 @@ type SendOpts = {
   broadcastId?: string;
   automationId?: string;
   appointmentId?: string;
+  /** Unique per workspace: a second send with the same id fails before anything reaches WhatsApp. */
+  requestId?: string;
   replyTo?: Pick<Message, "id" | "waMessageId"> | null;
 };
 
@@ -93,6 +96,7 @@ async function deliver(
       ...(human && update.status === "sent" ? { waitingSince: null } : {}),
     },
   });
+  await clearCache(ws.id, "stats");
   publish({ workspaceId: ws.id, type: "message", contactId: contact.id });
   if (!live && saved.status === "sent") simulateReceipts(ws.id, contact.id, saved.id);
   return saved;
@@ -104,6 +108,7 @@ function simulateReceipts(workspaceId: string, contactId: string, id: string) {
     setTimeout(() => {
       prisma.message
         .updateMany({ where: { id, status: from }, data: { status: to } })
+        .then(() => clearCache(workspaceId, "stats"))
         .then(() => publish({ workspaceId, type: "status", contactId }))
         .catch(() => {});
     }, ms);
@@ -295,6 +300,7 @@ export async function handleInbound(ws: Workspace, m: Inbound) {
     contact = await prisma.contact.create({
       data: { workspaceId: ws.id, phone: m.from, name: m.name || "", stageId: first?.id },
     });
+    await clearCache(ws.id, "contacts");
   }
 
   // Copy media from Meta onto our storage (Meta's links expire after 5 minutes, its media ids after 7 days).
@@ -362,6 +368,8 @@ export async function handleInbound(ws: Workspace, m: Inbound) {
       optedOut: cmd === "STOP" ? true : cmd === "START" ? false : contact.optedOut,
     },
   });
+  // STOP and START change who a broadcast reaches.
+  await clearCache(ws.id, contact.optedOut !== wasOptedOut ? "contacts" : "stats");
   publish({
     workspaceId: ws.id,
     type: "message",
@@ -393,13 +401,13 @@ export function statusErrorText(err: { code?: number; title?: string; message?: 
 
 const STATUS_RANK: Record<string, number> = { queued: 0, sent: 1, delivered: 2, read: 3, failed: 4 };
 
-export async function handleStatus(s: {
+export async function handleStatus(ws: Pick<Workspace, "id">, s: {
   id: string;
   status: string;
   errors?: { code?: number; title?: string; message?: string; error_data?: { details?: string } }[];
 }) {
   const msg = await prisma.message.findUnique({ where: { waMessageId: s.id } });
-  if (!msg) return;
+  if (!msg || msg.workspaceId !== ws.id) return;
   if ((STATUS_RANK[s.status] ?? -1) <= (STATUS_RANK[msg.status] ?? -1)) return; // never downgrade
   const err = s.errors?.[0];
   await prisma.message.update({
@@ -409,6 +417,7 @@ export async function handleStatus(s: {
       error: err ? statusErrorText(err) : undefined,
     },
   });
+  await clearCache(msg.workspaceId, "stats");
   publish({ workspaceId: msg.workspaceId, type: "status", contactId: msg.contactId });
 }
 
@@ -507,6 +516,7 @@ async function applyAutomation(ws: Workspace, contact: Contact, a: Automation) {
   if (Object.keys(data).length) {
     const before = contact;
     contact = await prisma.contact.update({ where: { id: contact.id }, data });
+    await clearCache(ws.id, data.tags === undefined ? "stats" : "contacts");
     await logContactChanges(before, contact, actor);
   }
   if (a.followUpHours && a.followUpHours > 0) {

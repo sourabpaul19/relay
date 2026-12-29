@@ -5,6 +5,7 @@ import { api } from "@/lib/client";
 import { MyNotificationsCard, StaffTemplateCard, type TemplateOption } from "./NotificationSettings";
 import { AppointmentRemindersCard } from "./AppointmentSettings";
 import WhatsAppSignup from "./WhatsAppSignup";
+import CopyField from "./CopyField";
 
 type Ws = {
   name: string;
@@ -18,6 +19,15 @@ type Ws = {
   hasToken: boolean;
   live: boolean;
   connectedVia: string;
+};
+type Webhook = {
+  url: string;
+  verifyToken: string;
+  hasSecret: boolean;
+  verifiedAt: string | null;
+  lastAt: string | null;
+  /** The platform has its own Meta app that can deliver messages too. */
+  platformApp: boolean;
 };
 type Stage = { id: string; name: string; color: string };
 type Member = { id: string; userId: string; role: string; name: string; email: string };
@@ -55,7 +65,7 @@ export default function Settings(props: {
   canEdit: boolean;
   meId: string;
   ws: Ws;
-  webhook: { url: string; verifyTokenSet: boolean; appSecretSet: boolean };
+  webhook: Webhook;
   signup: Signup;
   stages: Stage[];
   members: Member[];
@@ -113,9 +123,55 @@ export default function Settings(props: {
 
 type Signup = { appId: string; configId: string; graphVersion: string } | null;
 
-function WhatsAppCard({ ws, webhook, signup }: { ws: Ws; webhook: { url: string; verifyTokenSet: boolean; appSecretSet: boolean }; signup: Signup }) {
+/** How to point the customer's own Meta app at this workspace. */
+function IncomingSetup({ ws, webhook }: { ws: Ws; webhook: Webhook }) {
+  const at = (d: string) => new Date(d).toLocaleString("en-IN", { timeZone: ws.timezone, day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
+  const reachable = webhook.url.startsWith("https://");
+  const bySignup = ws.connectedVia === "signup";
+  // A number added by hand without its own secret is served by the platform's Meta app, if there is one.
+  const byPlatform = !bySignup && ws.live && !webhook.hasSecret && webhook.platformApp;
+  return (
+    <div className="stack" style={{ borderTop: "1px solid var(--line)", paddingTop: 12 }}>
+      <h3 style={{ margin: 0 }}>Receive messages</h3>
+      {bySignup ? (
+        <p className="muted small" style={{ margin: 0 }}>Set up automatically when you connected with Facebook. There&apos;s nothing to do here.</p>
+      ) : (
+        <>
+          {byPlatform && (
+            <div className="notice">
+              No app secret is saved, so messages only arrive if your provider added this number to their Meta app. If you use your own Meta app, follow these steps.
+            </div>
+          )}
+          {!reachable && <div className="notice">This site isn&apos;t on a public https:// address yet, so Meta can&apos;t reach it.</div>}
+          <ol className="small stack" style={{ margin: 0, paddingLeft: 18, gap: 6 }}>
+            <li>Save the app secret above{webhook.hasSecret ? <> <span className="badge green">done</span></> : "."}</li>
+            <li>In your Meta app, open WhatsApp → Configuration → Webhook → Edit, and paste these two values:</li>
+          </ol>
+          <CopyField label="Callback URL" value={webhook.url} />
+          <CopyField label="Verify token" value={webhook.verifyToken} />
+          <ol start={3} className="small stack" style={{ margin: 0, paddingLeft: 18, gap: 6 }}>
+            <li>Click <b>Verify and save</b>, then turn on the <b>messages</b> field.</li>
+            <li>Switch your Meta app to <b>Live</b>, then send a WhatsApp message to your number to check.</li>
+          </ol>
+          <div className="small">
+            <div>
+              Address checked by Meta:{" "}
+              {webhook.verifiedAt ? <span className="badge green">{at(webhook.verifiedAt)}</span> : <span className="badge amber">not yet</span>}
+            </div>
+            <div style={{ marginTop: 6 }}>
+              Last update from WhatsApp: {webhook.lastAt ? <span className="badge green">{at(webhook.lastAt)}</span> : <span className="badge">none yet</span>}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function WhatsAppCard({ ws, webhook, signup }: { ws: Ws; webhook: Webhook; signup: Signup }) {
   const { run, banner } = useAction();
   const [info, setInfo] = useState("");
+  const [problems, setProblems] = useState<string[]>([]);
 
   const actions = ws.live && (
     <div className="row" style={{ flexWrap: "wrap" }}>
@@ -124,9 +180,12 @@ function WhatsAppCard({ ws, webhook, signup }: { ws: Ws; webhook: { url: string;
         className="btn"
         onClick={() =>
           run(async () => {
-            const r = await api<{ display_phone_number?: string; verified_name?: string; quality_rating?: string }>("/api/settings/test", "POST");
+            setInfo("");
+            setProblems([]);
+            const r = await api<{ display_phone_number?: string; verified_name?: string; quality_rating?: string; problems: string[] }>("/api/settings/test", "POST");
+            setProblems(r.problems);
             setInfo(`Connected to ${r.verified_name ?? "?"} (${r.display_phone_number ?? "?"}), quality ${r.quality_rating ?? "n/a"}.`);
-          }, "Connection works.")
+          }, "Meta accepted the connection.")
         }
       >
         Test connection
@@ -148,8 +207,14 @@ function WhatsAppCard({ ws, webhook, signup }: { ws: Ws; webhook: { url: string;
         onSubmit={(e) => {
           e.preventDefault();
           const f = Object.fromEntries(new FormData(e.currentTarget));
-          run(() => api("/api/settings", "PATCH", f), "WhatsApp settings saved.");
-          (e.currentTarget.elements.namedItem("waAccessToken") as HTMLInputElement).value = "";
+          const form = e.currentTarget;
+          setInfo("");
+          setProblems([]);
+          run(async () => {
+            const r = await api<{ warning?: string }>("/api/settings", "PATCH", f);
+            if (r.warning) setProblems([r.warning]);
+            for (const n of ["waAccessToken", "waAppSecret"]) (form.elements.namedItem(n) as HTMLInputElement).value = "";
+          }, "WhatsApp settings saved.");
         }}
       >
         <p className="muted small" style={{ margin: 0 }}>
@@ -180,29 +245,27 @@ function WhatsAppCard({ ws, webhook, signup }: { ws: Ws; webhook: { url: string;
             placeholder={ws.hasToken ? "Leave blank to keep the saved token" : "EAAG…"}
           />
         </label>
+        <label className="field">
+          <span>
+            App secret{" "}
+            {webhook.hasSecret && <span className="badge green" style={{ marginLeft: 6 }}>saved, encrypted</span>}
+          </span>
+          <input
+            className="input mono"
+            name="waAppSecret"
+            type="password"
+            autoComplete="off"
+            placeholder={webhook.hasSecret ? "Leave blank to keep the saved secret" : "32 letters and numbers"}
+          />
+          <span className="faint small">In your Meta app: App settings → Basic → App secret. It proves that incoming messages really come from Meta.</span>
+        </label>
         <div className="row">
           <span className="spacer" />
           <button className="btn">Save connection</button>
         </div>
       </form>
 
-      <div style={{ borderTop: "1px solid var(--line)", paddingTop: 12 }}>
-        <h3>Webhook (Meta App → WhatsApp → Configuration)</h3>
-        <div className="stack" style={{ gap: 6 }}>
-          <div className="small">
-            Callback URL: <span className="mono">{webhook.url}</span>
-          </div>
-          <div className="small">
-            Verify token: value of <span className="mono">WHATSAPP_VERIFY_TOKEN</span> in your <span className="mono">.env</span>{" "}
-            {webhook.verifyTokenSet ? <span className="badge green">set</span> : <span className="badge red">missing</span>}
-          </div>
-          <div className="small">
-            Signature check: <span className="mono">WHATSAPP_APP_SECRET</span>{" "}
-            {webhook.appSecretSet ? <span className="badge green">set</span> : <span className="badge amber">not set (recommended in production)</span>}
-          </div>
-          <div className="small muted">Subscribe the webhook to the <span className="mono">messages</span> field. Meta needs a public HTTPS URL.</div>
-        </div>
-      </div>
+      <IncomingSetup ws={ws} webhook={webhook} />
     </>
   );
 
@@ -225,6 +288,9 @@ function WhatsAppCard({ ws, webhook, signup }: { ws: Ws; webhook: { url: string;
       )}
       {banner}
       {info && <div className="success">{info}</div>}
+      {problems.map((p) => (
+        <div key={p} className="notice">{p}</div>
+      ))}
       {signup ? (
         <>
           {!ws.live && (
@@ -493,7 +559,7 @@ function AccountCard({ account }: { account: AccountInfo }) {
         </div>
       ) : (
         <p className="muted small" style={{ margin: 0 }}>
-          White-label branding (your own name and colour across the app) is included in the Agency plan. <a href="/billing">See plans</a>
+          White-label branding (your own name and colour across the app) isn't part of your plan. <a href="/billing">See plans</a>
         </p>
       )}
       {banner}

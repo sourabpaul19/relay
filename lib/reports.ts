@@ -1,5 +1,6 @@
 // Reports: everything is bucketed by calendar day in the workspace's timezone.
 // Date filters compare the local date string, with a coarse UTC bound so indexes still help.
+import { cached } from "./cache";
 import { prisma } from "./db";
 import { workspaceTags } from "./tags";
 
@@ -40,7 +41,15 @@ export type BroadcastRow = {
   total: number; sent: number; delivered: number; read: number; failed: number; replied: number;
 };
 
+/** Whole days, so nothing drifts between writes; every message, contact or team change clears it. */
+const REPORT_TTL = 300;
+
 export async function buildReport(workspace: { id: string; timezone: string }, r: ReportRange) {
+  const name = `report:${r.preset}:${r.from}:${r.to}:${workspace.timezone || "UTC"}`;
+  return cached(workspace.id, "stats", name, REPORT_TTL, () => loadReport(workspace, r));
+}
+
+async function loadReport(workspace: { id: string; timezone: string }, r: ReportRange) {
   const ws = workspace.id;
   const tz = workspace.timezone || "UTC";
   // Coarse UTC bounds (±1 day covers every timezone offset).

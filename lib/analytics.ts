@@ -1,4 +1,5 @@
 // Workspace analytics for the dashboard. All day buckets use the workspace's timezone.
+import { cached } from "./cache";
 import { prisma } from "./db";
 
 export const RANGES = [7, 30, 90] as const;
@@ -34,7 +35,17 @@ async function conversations(workspaceId: string, from: Date, to: Date): Promise
   return Number(r[0]?.n ?? 0);
 }
 
+/**
+ * One minute, although every message clears it: the ranges end "now", so the numbers drift even
+ * when nothing is written.
+ */
+const DASHBOARD_TTL = 60;
+
 export async function dashboard(workspace: { id: string; timezone: string }, days: RangeDays) {
+  return cached(workspace.id, "stats", `dashboard:${days}:${workspace.timezone || "UTC"}`, DASHBOARD_TTL, () => loadDashboard(workspace, days));
+}
+
+async function loadDashboard(workspace: { id: string; timezone: string }, days: RangeDays) {
   const ws = workspace.id;
   const tz = workspace.timezone || "UTC";
   const now = new Date();

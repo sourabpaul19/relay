@@ -2,6 +2,7 @@ import type { Prisma } from "@/lib/generated/prisma/client";
 import { handler } from "@/lib/api";
 import { prisma } from "@/lib/db";
 import { requireApi } from "@/lib/auth";
+import { CHAT_PAGE, MAX_ROWS, pageLimit } from "@/lib/paging";
 import { cleanTag, parseTags } from "@/lib/util";
 
 const ci = (q: string) => ({ contains: q, mode: "insensitive" as const });
@@ -13,6 +14,7 @@ const ci = (q: string) => ({ contains: q, mode: "insensitive" as const });
  *   unread=1  waiting=1  window=1          quick filters (24h window open)
  *   stage=<id>|none  tag=<tag>  assignee=<userId>
  *   sort=recent|oldest|waiting
+ *   limit=<n>                             how many to list (200 unless "load older" asked for more)
  */
 export const GET = handler(async (req) => {
   const { workspace, user } = await requireApi();
@@ -46,6 +48,7 @@ export const GET = handler(async (req) => {
   }
 
   const sort = p("sort");
+  const limit = pageLimit(u.searchParams.get("limit"), CHAT_PAGE);
   const orderBy: Prisma.ContactOrderByWithRelationInput[] =
     sort === "oldest"
       ? [{ lastMessageAt: "asc" }]
@@ -54,11 +57,11 @@ export const GET = handler(async (req) => {
         : [{ lastMessageAt: "desc" }];
 
   const openWhere = { workspaceId: workspace.id, lastMessageAt: { not: null }, status: { not: "closed" } };
-  const [rows, counts] = await Promise.all([
+  const [found, counts] = await Promise.all([
     prisma.contact.findMany({
       where: { AND: and },
-      orderBy,
-      take: 200,
+      orderBy: [...orderBy, { id: "asc" }],
+      take: limit + 1, // one extra shows whether there are more
       select: {
         id: true,
         name: true,
@@ -75,6 +78,8 @@ export const GET = handler(async (req) => {
     }),
     prisma.contact.groupBy({ by: ["assigneeId"], where: openWhere, _count: true }),
   ]);
+
+  const rows = found.slice(0, limit);
 
   // For text searches, show the latest matching message under each conversation.
   const hits = new Map<string, string>();
@@ -94,6 +99,7 @@ export const GET = handler(async (req) => {
   const open = counts.reduce((n, c) => n + c._count, 0);
   return {
     conversations: rows.map((r) => ({ ...r, tags: parseTags(r.tags), hit: hits.get(r.id) ?? null })),
+    hasMore: found.length > limit && limit < MAX_ROWS,
     counts: {
       open,
       mine: counts.find((c) => c.assigneeId === user.id)?._count ?? 0,

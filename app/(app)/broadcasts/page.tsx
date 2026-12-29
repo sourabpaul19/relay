@@ -2,14 +2,14 @@ import Broadcasts from "@/components/Broadcasts";
 import { isAdmin, requirePage } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { isLive } from "@/lib/whatsapp";
-import { parseTags } from "@/lib/util";
+import { broadcastAudience } from "@/lib/tags";
 
 export const metadata = { title: "Broadcasts" };
 
 export default async function BroadcastsPage() {
   const { workspace, membership } = await requirePage();
   const live = isLive(workspace);
-  const [broadcasts, templates, contacts, stats] = await Promise.all([
+  const [broadcasts, templates, audience] = await Promise.all([
     prisma.broadcast.findMany({
       where: { workspaceId: workspace.id },
       orderBy: { createdAt: "desc" },
@@ -21,25 +21,23 @@ export default async function BroadcastsPage() {
       orderBy: { name: "asc" },
       select: { id: true, name: true, body: true, language: true, headerType: true },
     }),
-    prisma.contact.findMany({ where: { workspaceId: workspace.id, optedOut: false }, select: { tags: true } }),
-    prisma.message.groupBy({
-      by: ["broadcastId", "status"],
-      where: { workspaceId: workspace.id, broadcastId: { not: null } },
-      _count: true,
-    }),
+    broadcastAudience(workspace.id),
   ]);
-
-  // Audience sizes per tag (opted-in contacts only)
-  const tagCounts: Record<string, number> = {};
-  for (const c of contacts) for (const t of parseTags(c.tags)) tagCounts[t] = (tagCounts[t] ?? 0) + 1;
+  // Only the broadcasts shown: this uses the (broadcastId, status) index, where asking for "any
+  // broadcast" read every message in the workspace.
+  const stats = await prisma.message.groupBy({
+    by: ["broadcastId", "status"],
+    where: { workspaceId: workspace.id, broadcastId: { in: broadcasts.map((b) => b.id) } },
+    _count: true,
+  });
 
   return (
     <Broadcasts
       canSend={isAdmin(membership.role)}
       sandbox={!live}
       templates={templates}
-      audienceAll={contacts.length}
-      tagCounts={tagCounts}
+      audienceAll={audience.total}
+      tagCounts={audience.tagCounts}
       broadcasts={broadcasts.map((b) => {
         const s = (status: string) =>
           stats.filter((x) => x.broadcastId === b.id && x.status === status).reduce((n, x) => n + x._count, 0);
