@@ -40,13 +40,12 @@ In **Settings → Environment Variables**, add these for Production (and Preview
 | Variable | Value |
 | --- | --- |
 | `AUTH_SECRET` | 32+ random characters |
-| `ENCRYPTION_KEY` | 32+ random characters, different from `AUTH_SECRET`. Never change it once customers have connected WhatsApp |
+| `ENCRYPTION_KEY` | 32+ random characters, different from `AUTH_SECRET`. Never change it once customers have connected WhatsApp or you have saved Razorpay keys |
 | `CRON_SECRET` | 16+ random characters. The scheduler sends it to `/api/cron`; nobody else can trigger it |
 | `APP_URL` | `https://your-domain` (leave it out until you add a domain; Relay then uses the `*.vercel.app` address) |
 | `SMTP_URL`, `EMAIL_FROM` | Your email provider |
-| `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `GRAPH_API_VERSION` | As in the README's *Go live with WhatsApp* |
+| `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `GRAPH_API_VERSION` | Only if customers use your Meta app. As in the README's *Go live with WhatsApp* |
 | `META_APP_ID`, `WHATSAPP_SIGNUP_CONFIG_ID` | Only for *Connect with Facebook* |
-| `RAZORPAY_*` | Your Razorpay keys, webhook secret and plan IDs |
 
 Leave out `UPLOAD_DIR`, `WORKER_CONCURRENCY` and `DATABASE_POOL_SIZE`: they don't apply on Vercel.
 
@@ -77,8 +76,8 @@ It asks for a password (hidden). Close that PowerShell window afterwards, so the
 
 ## 7. Connect the webhooks
 
-- **Meta** (WhatsApp → Configuration): Callback URL `https://your-domain/api/webhooks/whatsapp`, the same verify token as `WHATSAPP_VERIFY_TOKEN`, then subscribe to **messages**.
-- **Razorpay** (Settings → Webhooks): `https://your-domain/api/webhooks/razorpay`.
+- **Your own Meta app**, if customers share it (WhatsApp → Configuration): Callback URL `https://your-domain/api/webhooks/whatsapp`, the same verify token as `WHATSAPP_VERIFY_TOKEN`, then subscribe to **messages**. Customers with their own Meta app find their webhook details in Settings.
+- **Razorpay** (Settings → Webhooks): `https://your-domain/api/webhooks/razorpay`. Enter the keys and webhook secret at `/admin/razorpay`.
 
 ## 8. Check it
 

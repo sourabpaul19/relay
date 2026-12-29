@@ -1,9 +1,13 @@
 // Platform admin: change a customer account (plan, status, trial, paid days, name) or delete it.
+import { ENDED } from "@/lib/billing";
+import { fetchSubscription } from "@/lib/razorpay";
+import { accountMode, loadRazorpay } from "@/lib/razorpaySettings";
 import { handler, readBody, str } from "@/lib/api";
 import { prisma } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { requireSuperAdmin } from "@/lib/auth";
-import { PLANS } from "@/lib/plans";
+import { TRIAL } from "@/lib/plans";
+import { loadPlans, onSale } from "@/lib/planStore";
 import { audit } from "@/lib/audit";
 import { adminLog } from "@/lib/admin";
 import { APP_NAME } from "@/lib/brand";
@@ -23,7 +27,7 @@ export const PATCH = handler(async (req, { id }) => {
   if (!account) throw new HttpError(404, "Account not found.");
   const b = await readBody(req);
   const reason = str(b.reason, 300);
-  const data: { name?: string; plan?: string; status?: string; trialEndsAt?: Date; currentPeriodEnd?: Date } = {};
+  const data: { name?: string; plan?: string; status?: string; trialEndsAt?: Date; currentPeriodEnd?: Date; razorpaySubscriptionId?: null; razorpayMode?: null; razorpayPlanId?: null; cancelAtPeriodEnd?: false } = {};
   const done: { action: string; detail: string }[] = [];
 
   if ("name" in b) {
@@ -34,9 +38,10 @@ export const PATCH = handler(async (req, { id }) => {
       done.push({ action: "admin.account_renamed", detail: `${account.name} → ${name}` });
     }
   }
+  const plans = await loadPlans();
   if ("plan" in b) {
     const plan = str(b.plan);
-    if (!(plan in PLANS)) throw new HttpError(400, "Unknown plan.");
+    if (!plans.some((p) => p.id === plan)) throw new HttpError(400, "Unknown plan.");
     if (plan !== account.plan) {
       data.plan = plan;
       done.push({ action: "admin.account_plan", detail: `${account.plan} → ${plan}` });
@@ -67,11 +72,34 @@ export const PATCH = handler(async (req, { id }) => {
     const from = Math.max(Date.now(), account.status === "active" ? account.currentPeriodEnd?.getTime() ?? 0 : 0);
     data.status = "active";
     data.currentPeriodEnd = new Date(from + n * DAY);
-    if (account.plan === "trial") data.plan = "starter";
-    if ("plan" in b && str(b.plan) in PLANS && str(b.plan) !== "trial") data.plan = str(b.plan);
+    if (account.razorpayMode === "test") {
+      // Real access from here on, so it no longer hangs on a test subscription.
+      data.razorpaySubscriptionId = null;
+      data.razorpayMode = null;
+      data.razorpayPlanId = null;
+    }
+    // Paid days on the trial plan make no sense: use the first plan on sale if none was chosen.
+    if ((data.plan ?? account.plan) === TRIAL) {
+      const first = onSale(plans)[0];
+      if (!first) throw new HttpError(400, "Choose a paid plan. None is on sale right now.");
+      data.plan = first.id;
+    }
     done.push({ action: "admin.account_grant", detail: `+${n} days, paid until ${data.currentPeriodEnd.toISOString().slice(0, 10)}` });
   }
   if (!done.length) return { ok: true, changed: false };
+
+  // Reopening a cancelled account: let go of a subscription that has ended, or a repeated "cancelled" event
+  // from Razorpay would close it again. One that still runs (cancelled here by mistake) stays linked.
+  if (account.status === "cancelled" && data.status && data.status !== "cancelled" && account.razorpaySubscriptionId) {
+    const settings = await loadRazorpay();
+    const sub = await fetchSubscription(settings[accountMode(settings, account)], account.razorpaySubscriptionId).catch(() => null);
+    if (sub && ENDED.includes(sub.status)) {
+      data.razorpaySubscriptionId = null;
+      data.razorpayMode = null;
+      data.razorpayPlanId = null;
+      data.cancelAtPeriodEnd = false;
+    }
+  }
 
   await prisma.account.update({ where: { id }, data });
   for (const d of done) {
@@ -91,7 +119,7 @@ export const DELETE = handler(async (req, { id }) => {
   if (!account) throw new HttpError(404, "Account not found.");
   const b = await readBody(req);
   if (str(b.confirm, 200) !== account.name) throw new HttpError(400, "Type the account name exactly to confirm.");
-  if (account.razorpaySubscriptionId && (account.status === "active" || account.status === "past_due")) {
+  if (account.razorpaySubscriptionId && account.razorpayMode !== "test" && account.status !== "cancelled") {
     throw new HttpError(409, "This account still has a live Razorpay subscription. Cancel it in Razorpay (or set the status to cancelled) first.");
   }
 

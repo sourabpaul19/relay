@@ -76,7 +76,17 @@ export function extract(m: WaMessage): Pick<Inbound, "body" | "kind" | "media"> 
   }
 }
 
-export async function processWhatsAppPayload(payload: WaPayload) {
+/** Notes that webhooks arrive (shown in Settings), at most once a minute. */
+async function markReceived(ws: { id: string; waWebhookLastAt: Date | null }) {
+  if (ws.waWebhookLastAt && Date.now() - ws.waWebhookLastAt.getTime() < 60_000) return;
+  await prisma.workspace.updateMany({ where: { id: ws.id }, data: { waWebhookLastAt: new Date() } });
+}
+
+/**
+ * onlyWorkspaceId: the workspace whose own address received this. Its app secret signed the payload,
+ * so numbers of any other workspace in it are ignored.
+ */
+export async function processWhatsAppPayload(payload: WaPayload, onlyWorkspaceId?: string) {
   for (const entry of payload.entry ?? []) {
     for (const change of entry.changes ?? []) {
       const value = change.value;
@@ -87,6 +97,11 @@ export async function processWhatsAppPayload(payload: WaPayload) {
         console.warn(`Webhook for unknown phone_number_id ${pnid}`);
         continue;
       }
+      if (onlyWorkspaceId && ws.id !== onlyWorkspaceId) {
+        console.warn(`Webhook for workspace ${onlyWorkspaceId} named another workspace's number; ignored`);
+        continue;
+      }
+      await markReceived(ws);
       for (const m of value.messages ?? []) {
         if (m.type === "reaction") {
           // Attach to the message it reacts to (an empty emoji removes the reaction).
@@ -97,7 +112,7 @@ export async function processWhatsAppPayload(payload: WaPayload) {
         const buttonPayload = m.button?.payload ?? m.interactive?.button_reply?.id;
         await handleInbound(ws, { from: m.from, name, waMessageId: m.id, replyToWaId: m.context?.id, buttonPayload, ...extract(m) });
       }
-      for (const s of value.statuses ?? []) await handleStatus(s);
+      for (const s of value.statuses ?? []) await handleStatus(ws, s);
     }
   }
 }

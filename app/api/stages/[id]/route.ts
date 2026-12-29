@@ -1,4 +1,5 @@
 import { handler, readBody, str } from "@/lib/api";
+import { clearCache } from "@/lib/cache";
 import { prisma } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { requireApi } from "@/lib/auth";
@@ -28,6 +29,7 @@ export const PATCH = handler(async (req, { id }) => {
         prisma.stage.update({ where: { id: stage.id }, data: { position: neighbour.position } }),
         prisma.stage.update({ where: { id: neighbour.id }, data: { position: stage.position } }),
       ]);
+      await clearCache(workspace.id, "stats");
     }
     return { ok: true };
   }
@@ -35,12 +37,15 @@ export const PATCH = handler(async (req, { id }) => {
   const data: { name?: string; color?: string } = {};
   if ("name" in b) data.name = str(b.name, 60) || stage.name;
   if (/^#[0-9a-f]{6}$/i.test(str(b.color))) data.color = str(b.color);
-  return prisma.stage.update({ where: { id }, data });
+  const updated = await prisma.stage.update({ where: { id }, data });
+  await clearCache(workspace.id, "stats");
+  return updated;
 });
 
 export const DELETE = handler(async (_req, { id }) => {
   const { workspace } = await requireApi(["owner", "admin"]);
   await own(workspace.id, id);
   await prisma.stage.delete({ where: { id } });
+  await clearCache(workspace.id, "stats");
   return { ok: true };
 });

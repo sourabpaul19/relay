@@ -208,6 +208,21 @@ export async function phoneInfo(ws: WaCreds) {
   );
 }
 
+/** Turns on webhooks from this WhatsApp account to the Meta app the token belongs to. */
+export const subscribeApp = (ws: WaCreds) => graph(ws, `${ws.waBusinessAccountId}/subscribed_apps`, { method: "POST" });
+
+/** Whether any Meta app gets this WhatsApp account's webhooks. */
+export async function hasSubscribedApp(ws: WaCreds) {
+  const r = await graph<{ data?: unknown[] }>(ws, `${ws.waBusinessAccountId}/subscribed_apps`);
+  return !!r.data?.length;
+}
+
+/** Throws when the app secret isn't from the same Meta app as the access token (Meta checks the proof). */
+export function checkAppSecret(ws: WaCreds, appSecret: string) {
+  const proof = createHmac("sha256", appSecret).update(decrypt(ws.waAccessToken)).digest("hex");
+  return graph(ws, `${ws.waPhoneNumberId}?fields=id&appsecret_proof=${proof}`);
+}
+
 /** Verifies Meta's X-Hub-Signature-256 header. Required in production. */
 export function verifySignature(raw: string, header: string | null, secret = process.env.WHATSAPP_APP_SECRET) {
   if (!secret) return process.env.NODE_ENV !== "production";

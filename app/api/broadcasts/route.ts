@@ -1,4 +1,5 @@
-import { handler, readBody, str } from "@/lib/api";
+import { handler, isUniqueError, readBody, str } from "@/lib/api";
+import { clearCache } from "@/lib/cache";
 import { prisma } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { requireApi } from "@/lib/auth";
@@ -7,6 +8,7 @@ import { assertTemplateUsable, MEDIA_HEADERS } from "@/lib/messaging";
 import { enqueue } from "@/lib/queue";
 import { audit } from "@/lib/audit";
 import { countVars, tagWhere } from "@/lib/util";
+import { readRequestId } from "@/lib/requestId";
 
 // Creates a broadcast and queues it (now, or at scheduledAt). Sending happens in the background worker.
 // On Vercel a broadcast sent now runs after the response, within this limit (see lib/queue.ts).
@@ -16,6 +18,12 @@ export const POST = handler(async (req) => {
   const { workspace, account, user } = await requireApi(["owner", "admin"]);
   assertActive(account);
   const b = await readBody(req);
+  // The same request again (double click, retry after a dropped connection): answer with the first one.
+  const requestId = readRequestId(b.requestId);
+  const earlier = () => (requestId ? prisma.broadcast.findFirst({ where: { workspaceId: workspace.id, requestId } }) : null);
+  const repeated = await earlier();
+  if (repeated) return repeated;
+
   const name = str(b.name, 100);
   const tag = str(b.tag, 40);
   if (!name) throw new HttpError(400, "Give the broadcast a name.");
@@ -48,20 +56,30 @@ export const POST = handler(async (req) => {
   if (!total) throw new HttpError(400, "No opted-in contacts match this audience.");
   await assertLimit(account, "broadcastsPerMonth", total);
 
-  const broadcast = await prisma.broadcast.create({
-    data: {
-      workspaceId: workspace.id,
-      name,
-      templateId: tpl.id,
-      tag,
-      variables: JSON.stringify(variables.slice(0, countVars(tpl.body))),
-      headerMediaId,
-      status: scheduledAt ? "scheduled" : "queued",
-      scheduledAt,
-      total,
-      createdById: user.id,
-    },
-  });
+  let broadcast;
+  try {
+    broadcast = await prisma.broadcast.create({
+      data: {
+        workspaceId: workspace.id,
+        name,
+        templateId: tpl.id,
+        tag,
+        variables: JSON.stringify(variables.slice(0, countVars(tpl.body))),
+        headerMediaId,
+        status: scheduledAt ? "scheduled" : "queued",
+        scheduledAt,
+        total,
+        createdById: user.id,
+        requestId,
+      },
+    });
+  } catch (e) {
+    // Two copies arrived together: the database let the other one in.
+    const first = isUniqueError(e) ? await earlier() : null;
+    if (!first) throw e;
+    return first;
+  }
+  await clearCache(workspace.id, "stats");
   if (!scheduledAt) await enqueue("broadcast.send", { broadcastId: broadcast.id }, { jobId: `broadcast-${broadcast.id}` });
   await audit({
     accountId: account.id,

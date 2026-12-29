@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { api } from "@/lib/client";
-import type { Plan } from "@/lib/plans";
+import { chargedPaise, planFeatures, rupees, type Plan } from "@/lib/plans";
 
 type Acc = {
   name: string;
@@ -12,13 +12,16 @@ type Acc = {
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
   hasSubscription: boolean;
+  /** What the subscription charges a month, in paise. It keeps its price when the plan's price changes. */
+  paying: number | null;
+  test: boolean;
   active: boolean;
   reason: string | null;
   brandName: string;
   brandColor: string;
 };
 type Usage = { workspaces: number; seats: number; contacts: number; broadcastsPerMonth: number };
-type Pay = { id: string; ref: string; amount: number; status: string; plan: string | null; at: string };
+type Pay = { id: string; ref: string; amount: number; status: string; plan: string | null; at: string; test: boolean };
 
 declare global {
   interface Window {
@@ -27,7 +30,6 @@ declare global {
 }
 
 const fmtDate = (d: string | null) => (d ? new Date(d).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "–");
-const inr = (n: number) => "₹" + n.toLocaleString("en-IN");
 
 function loadCheckout(): Promise<void> {
   if (window.Razorpay) return Promise.resolve();
@@ -74,7 +76,7 @@ export default function Billing({
   current,
   usage,
   payments,
-  configured,
+  checkout,
   highlight,
 }: {
   account: Acc;
@@ -82,7 +84,7 @@ export default function Billing({
   current: Plan;
   usage: Usage;
   payments: Pay[];
-  configured: boolean;
+  checkout: "live" | "test" | "closed";
   highlight: string | null;
 }) {
   const router = useRouter();
@@ -100,7 +102,7 @@ export default function Billing({
       const r = await api<{ keyId: string; subscriptionId: string; name: string; description: string; prefill: Record<string, string> }>(
         "/api/billing/subscribe",
         "POST",
-        { plan: plan.id }
+        { plan: plan.id, amount: chargedPaise(plan) }
       );
       await loadCheckout();
       const rz = new window.Razorpay!({
@@ -131,11 +133,13 @@ export default function Billing({
   }
 
   async function cancel() {
-    if (!confirm("Cancel your subscription? You keep access until the end of the current billing period.")) return;
+    if (!confirm("Cancel your subscription? " + (account.status === "past_due" ? "It stops right away, and Razorpay won't try the payment again." : "You keep access until the end of the current billing period."))) return;
+    setErr("");
+    setMsg("");
     setBusy("cancel");
     try {
-      await api("/api/billing/cancel", "POST");
-      setMsg("Your subscription will end at the close of this billing period.");
+      const r = await api<{ message: string }>("/api/billing/cancel", "POST");
+      setMsg(r.message);
       router.refresh();
     } catch (e) {
       setErr((e as Error).message);
@@ -160,12 +164,13 @@ export default function Billing({
           <div className="row">
             <h2 style={{ margin: 0 }}>{current.name}</h2>
             <span className={`badge ${st.cls}`}>{st.label}</span>
+            {account.test && <span className="badge amber">Test</span>}
             <span className="spacer" />
-            {current.price > 0 && <b>{inr(current.price)}/month</b>}
+            {account.paying ? <b>{rupees(account.paying)}/month</b> : current.price > 0 && <b>{rupees(current.price * 100)}/month{current.gst ? " + GST" : ""}</b>}
           </div>
           <p className="muted small" style={{ marginTop: 8 }}>
             {account.status === "trialing" && <>Trial ends {fmtDate(account.trialEndsAt)}.</>}
-            {account.status === "active" && !account.cancelAtPeriodEnd && <>Renews {fmtDate(account.currentPeriodEnd)}.</>}
+            {account.status === "active" && !account.cancelAtPeriodEnd && account.currentPeriodEnd && <>{account.hasSubscription ? "Renews" : "Paid until"} {fmtDate(account.currentPeriodEnd)}.</>}
             {account.cancelAtPeriodEnd && <>Ends {fmtDate(account.currentPeriodEnd)}; it won't renew.</>}
             {account.status === "past_due" && <>Razorpay is retrying your payment. Check your card or UPI mandate.</>}
             {account.status === "cancelled" && <>Access ended {fmtDate(account.currentPeriodEnd)}.</>}
@@ -187,14 +192,27 @@ export default function Billing({
       </div>
 
       <h2 style={{ marginTop: 28 }}>Plans</h2>
-      {!configured && (
+      {account.status === "suspended" ? (
+        <div className="notice" style={{ marginBottom: 12 }}>Your account is suspended, so you can&apos;t change plans. Contact support.</div>
+      ) : checkout === "closed" && (
         <div className="notice" style={{ marginBottom: 12 }}>
-          Online payments aren't configured on this server yet (set the RAZORPAY_* variables). Contact support to change plans.
+          Online payment isn&apos;t open yet. Contact support to choose or change your plan.
+        </div>
+      )}
+      {checkout === "test" && (
+        <div className="notice" style={{ marginBottom: 12 }}>
+          <b>Test mode:</b> no real money is taken. Pay with one of Razorpay&apos;s test cards, not your own.
         </div>
       )}
       <div className="plans">
         {plans.map((p) => {
           const isCurrent = p.id === account.plan && paid;
+          const billed = isCurrent && account.status === "active" && account.hasSubscription && !account.cancelAtPeriodEnd;
+          const settled = billed && (account.paying === null || account.paying === chargedPaise(p));
+          const label = settled ? "Your plan"
+            : billed ? "Switch to the new price"
+            : isCurrent ? (account.status === "past_due" ? "Pay again" : account.cancelAtPeriodEnd ? `Keep ${p.name}` : "Pay online")
+            : paid ? `Switch to ${p.name}` : `Choose ${p.name}`;
           return (
             <div key={p.id} className={`card plan ${highlight === p.id ? "plan-highlight" : ""} ${isCurrent ? "plan-current" : ""}`}>
               <div className="row">
@@ -202,28 +220,29 @@ export default function Billing({
                 {isCurrent && <span className="badge green">Current</span>}
               </div>
               <div className="plan-price">
-                {inr(p.price)}
-                <span className="muted small"> /month + GST</span>
+                {rupees(p.price * 100)}
+                <span className="muted small"> /month{p.gst ? " + GST" : ""}</span>
               </div>
+              {p.gst && <div className="faint small">{rupees(chargedPaise(p))} charged each month</div>}
               <p className="muted small">{p.tagline}</p>
               <ul className="ticks">
-                {p.highlights.map((h) => (
+                {planFeatures(p).map((h) => (
                   <li key={h}>{h}</li>
                 ))}
               </ul>
               <button
-                className={`btn ${isCurrent ? "" : "btn-primary"}`}
-                disabled={isCurrent || !!busy || !configured}
+                className={`btn ${settled ? "" : "btn-primary"}`}
+                disabled={settled || !!busy || checkout === "closed" || account.status === "suspended"}
                 onClick={() => choose(p)}
               >
-                {busy === p.id ? "Opening checkout…" : isCurrent ? "Your plan" : paid ? `Switch to ${p.name}` : `Choose ${p.name}`}
+                {busy === p.id ? "Opening checkout…" : label}
               </button>
             </div>
           );
         })}
       </div>
       <p className="muted small" style={{ marginTop: 8 }}>
-        Pay by card, UPI AutoPay or netbanking through Razorpay. Switching plans starts the new plan right away.
+        Pay by card, UPI AutoPay or netbanking through Razorpay. A new month starts, and is charged in full, on the day you pay. Your old subscription is cancelled; its unused days aren&apos;t refunded.
       </p>
 
       <h2 style={{ marginTop: 28 }}>Payment history</h2>
@@ -243,10 +262,10 @@ export default function Billing({
               {payments.map((p) => (
                 <tr key={p.id}>
                   <td>{fmtDate(p.at)}</td>
-                  <td style={{ textTransform: "capitalize" }}>{p.plan ?? "–"}</td>
-                  <td>{inr(p.amount / 100)}</td>
+                  <td>{p.plan ?? "–"}</td>
+                  <td>{rupees(p.amount)}</td>
                   <td>
-                    <span className={`badge ${p.status === "captured" ? "green" : p.status === "failed" ? "red" : ""}`}>{p.status}</span>
+                    <span className={`badge ${p.status === "captured" ? "green" : p.status === "failed" ? "red" : ""}`}>{p.status}</span>{p.test && <span className="badge amber" style={{ marginLeft: 6 }}>test</span>}
                   </td>
                   <td className="mono">{p.ref}</td>
                 </tr>

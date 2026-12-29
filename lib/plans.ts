@@ -1,81 +1,50 @@
-// Subscription plans. Prices are in INR per month. Edit freely: limits are enforced server-side.
+// What a subscription plan is, plus the rules for account access. Safe to import in the browser.
+// The plans themselves live in the database and are edited in the admin console (see lib/planStore.ts).
 // WhatsApp conversation fees are billed by Meta directly to each business's WhatsApp account.
 
-export type PlanId = "trial" | "starter" | "growth" | "agency";
+export type PlanLimits = {
+  workspaces: number;
+  seats: number; // distinct team members across all workspaces
+  contacts: number; // across all workspaces
+  broadcastsPerMonth: number; // broadcast messages per calendar month
+};
 
 export type Plan = {
-  id: PlanId;
+  id: string;
   name: string;
   price: number; // INR / month
+  /** Razorpay charges the price plus GST. Off: the price is all the customer pays. */
+  gst: boolean;
   tagline: string;
-  limits: {
-    workspaces: number;
-    seats: number; // distinct team members across all workspaces
-    contacts: number; // across all workspaces
-    broadcastsPerMonth: number; // broadcast messages per calendar month
-  };
+  limits: PlanLimits;
   whiteLabel: boolean;
-  highlights: string[];
+  extras: string[]; // lines on the plan card after the limits
+  popular: boolean;
+  active: boolean; // on sale
 };
 
 export const TRIAL_DAYS = 14;
+/** The plan new accounts start on. It can be edited but never sold, hidden or deleted. */
+export const TRIAL = "trial";
+export const GST_PERCENT = 18;
 
-export const PLANS: Record<PlanId, Plan> = {
-  trial: {
-    id: "trial",
-    name: "Free trial",
-    price: 0,
-    tagline: `${TRIAL_DAYS} days, no card needed`,
-    limits: { workspaces: 1, seats: 3, contacts: 1000, broadcastsPerMonth: 500 },
-    whiteLabel: false,
-    highlights: [],
-  },
-  starter: {
-    id: "starter",
-    name: "Starter",
-    price: 999,
-    tagline: "For a single small business",
-    limits: { workspaces: 1, seats: 3, contacts: 2500, broadcastsPerMonth: 5000 },
-    whiteLabel: false,
-    highlights: ["1 WhatsApp number", "3 team members", "2,500 contacts", "5,000 broadcast messages / month", "Shared inbox, pipeline, automations"],
-  },
-  growth: {
-    id: "growth",
-    name: "Growth",
-    price: 2499,
-    tagline: "For growing teams",
-    limits: { workspaces: 3, seats: 10, contacts: 15000, broadcastsPerMonth: 30000 },
-    whiteLabel: false,
-    highlights: ["3 WhatsApp numbers", "10 team members", "15,000 contacts", "30,000 broadcast messages / month", "Analytics dashboard", "Scheduled broadcasts"],
-  },
-  agency: {
-    id: "agency",
-    name: "Agency",
-    price: 6999,
-    tagline: "Manage many client accounts",
-    limits: { workspaces: 25, seats: 60, contacts: 150000, broadcastsPerMonth: 250000 },
-    whiteLabel: true,
-    highlights: ["25 client workspaces", "60 team members", "150,000 contacts", "250,000 broadcast messages / month", "White-label branding", "Priority support"],
-  },
-};
+/** What the customer pays each month, in paise. */
+export const chargedPaise = (p: Pick<Plan, "price" | "gst">) => p.price * (p.gst ? 100 + GST_PERCENT : 100);
 
-export const PAID_PLANS: PlanId[] = ["starter", "growth", "agency"];
+export const rupees = (paise: number) =>
+  "₹" + (paise / 100).toLocaleString("en-IN", paise % 100 ? { minimumFractionDigits: 2 } : undefined);
 
-export const getPlan = (id: string): Plan => PLANS[(id as PlanId)] ?? PLANS.trial;
-
-/** Razorpay plan id configured for a paid plan (create plans in the Razorpay dashboard). */
-export function razorpayPlanId(plan: PlanId) {
-  const map: Record<string, string | undefined> = {
-    starter: process.env.RAZORPAY_PLAN_STARTER,
-    growth: process.env.RAZORPAY_PLAN_GROWTH,
-    agency: process.env.RAZORPAY_PLAN_AGENCY,
-  };
-  return map[plan] || null;
-}
-
-export function planFromRazorpayId(rzPlanId: string): PlanId | null {
-  for (const p of PAID_PLANS) if (razorpayPlanId(p) === rzPlanId) return p;
-  return null;
+/** The lines on a plan card. Limits are written from the real numbers, so the card can't promise something else. */
+export function planFeatures(p: Pick<Plan, "limits" | "whiteLabel" | "extras">) {
+  const n = (v: number, one: string, many: string) => `${v.toLocaleString("en-IN")} ${v === 1 ? one : many}`;
+  return [
+    p.whiteLabel ? n(p.limits.workspaces, "client workspace", "client workspaces") : n(p.limits.workspaces, "WhatsApp number", "WhatsApp numbers"),
+    n(p.limits.seats, "team member", "team members"),
+    n(p.limits.contacts, "contact", "contacts"),
+    n(p.limits.broadcastsPerMonth, "broadcast message / month", "broadcast messages / month"),
+    ...(p.whiteLabel ? ["White-label branding"] : []),
+    ...p.extras,
+  ];
 }
 
 export type AccountLike = {

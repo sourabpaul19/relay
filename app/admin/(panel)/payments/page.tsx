@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import { requireAdminPage } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { getPlan, PLANS } from "@/lib/plans";
+import { loadPlans, planIn } from "@/lib/planStore";
 import { PAGE_SIZE, pageOf } from "@/lib/admin";
 import { fmtDateTime, inr, PAYMENT_TONE } from "@/lib/adminFormat";
 import { Filters } from "@/components/admin/ui";
@@ -13,16 +13,18 @@ export const metadata = { title: "Payments · Admin" };
 const DAY = 86400_000;
 const RANGES: Record<string, number> = { "30": 30, "90": 90, "365": 365 };
 
-export default async function Payments({ searchParams }: { searchParams: Promise<{ q?: string; status?: string; range?: string; plan?: string; page?: string }> }) {
+export default async function Payments({ searchParams }: { searchParams: Promise<{ q?: string; status?: string; range?: string; plan?: string; mode?: string; page?: string }> }) {
   await requireAdminPage();
   const sp = await searchParams;
-  const params = { q: sp.q?.trim().slice(0, 100) || undefined, status: sp.status || undefined, range: sp.range || undefined, plan: sp.plan || undefined };
+  const plans = await loadPlans();
+  const params = { q: sp.q?.trim().slice(0, 100) || undefined, status: sp.status || undefined, range: sp.range || undefined, plan: sp.plan || undefined, mode: sp.mode === "test" ? "test" : undefined };
   const page = pageOf(sp.page);
   const q = params.q ?? "";
   const days = RANGES[params.range ?? ""];
   const base: Prisma.PaymentWhereInput = {
+    mode: params.mode ?? "live",
     ...(days ? { createdAt: { gte: new Date(Date.now() - days * DAY) } } : {}),
-    ...(params.plan && params.plan in PLANS ? { plan: params.plan } : {}),
+    ...(plans.some((p) => p.id === params.plan) ? { plan: params.plan } : {}),
     ...(q
       ? { OR: [{ razorpayPaymentId: { contains: q } }, { account: { name: { contains: q, mode: "insensitive" } } }, { account: { owner: { email: { contains: q, mode: "insensitive" } } } }] }
       : {}),
@@ -76,8 +78,9 @@ export default async function Payments({ searchParams }: { searchParams: Promise
       <Filters
         search="Search account, owner email or payment ID"
         selects={[
+          { name: "mode", label: "Mode", options: [["", "Live payments"], ["test", "Test payments"]] },
           { name: "range", label: "Period", options: [["", "All time"], ["30", "Last 30 days"], ["90", "Last 90 days"], ["365", "Last 12 months"]] },
-          { name: "plan", label: "Plan", options: [["", "All plans"], ...Object.values(PLANS).filter((p) => p.price).map((p) => [p.id, p.name] as [string, string])] },
+          { name: "plan", label: "Plan", options: [["", "All plans"], ...plans.filter((p) => p.price > 0).map((p) => [p.id, p.name] as [string, string])] },
         ]}
       />
       <div className="table-wrap">
@@ -88,8 +91,8 @@ export default async function Payments({ searchParams }: { searchParams: Promise
               <tr key={p.id}>
                 <td>{fmtDateTime(p.createdAt)}</td>
                 <td><Link href={`/admin/accounts/${p.account.id}`}>{p.account.name}</Link><div className="faint small">{p.account.owner.email}</div></td>
-                <td>{p.plan ? getPlan(p.plan).name : "–"}</td>
-                <td><span className={`badge ${PAYMENT_TONE[p.status] ?? ""}`}>{p.status}</span></td>
+                <td>{p.plan ? planIn(plans, p.plan).name : "–"}</td>
+                <td><span className={`badge ${PAYMENT_TONE[p.status] ?? ""}`}>{p.status}</span>{p.mode === "test" && <span className="badge amber" style={{ marginLeft: 6 }}>test</span>}</td>
                 <td className="r"><b>{inr(p.amount / 100)}</b></td>
                 <td><code className="small">{p.razorpayPaymentId}</code></td>
               </tr>

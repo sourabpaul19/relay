@@ -12,7 +12,8 @@ import { hasRedis, redis } from "./redis";
 export const QUEUE_NAME = "relay";
 
 export type JobMap = {
-  "whatsapp.webhook": { payload: unknown };
+  /** workspaceId: set when the webhook came to one workspace's own address; nothing else may be touched. */
+  "whatsapp.webhook": { payload: unknown; workspaceId?: string };
   "broadcast.send": { broadcastId: string };
 };
 export type JobName = keyof JobMap;

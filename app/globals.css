@@ -316,6 +316,18 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; }
   .thread-head .btn { padding: 0 9px; }
   .thread-head .badge { display: none; }
 }
+/* The chat gets narrow between the list and the details panel, or on a small window. */
+@container thread (max-width: 680px) {
+  .composer .badge .wide-only { display: none; }
+}
+@container thread (max-width: 480px) {
+  .thread-head { padding-inline: 10px; gap: 6px; }
+  .thread-head .who { min-width: 0; }
+  .thread-head > .select { max-width: 92px; padding-left: 8px; padding-right: 22px; background-position: right 6px center; }
+}
+@container thread (max-width: 300px) {
+  .thread-head .avatar, .composer > .row > .badge, .composer-tools .faint { display: none; }
+}
 .thread-head .who > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .inbox-list-head { padding: 16px 14px 10px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; position: relative; }
 .tabs { display: flex; gap: 2px; background: var(--hover); border-radius: 9px; padding: 3px; }
@@ -324,6 +336,7 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; }
 .tabs button.on { background: var(--panel); color: var(--text); box-shadow: var(--shadow-sm), 0 0 0 1px var(--line); }
 .tabs .n { color: var(--faint); font-weight: 500; margin-left: 3px; }
 .conv-scroll { overflow-y: auto; flex: 1; }
+.load-older { display: flex; justify-content: center; padding: 12px; flex: none; }
 .conv { display: flex; gap: 11px; padding: 12px 14px; border-bottom: 1px solid var(--line); cursor: pointer; position: relative; }
 .conv:hover { background: var(--panel-2); }
 .conv.on { background: var(--brand-soft); }
@@ -429,13 +442,55 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; }
   .inbox { grid-template-columns: 300px 1fr; }
   .side-panel { display: none; }
 }
+@media (min-width: 761px) and (max-width: 900px) { .app:has(.inbox) { grid-template-columns: 200px minmax(0, 1fr); } }
+/* Mobile menu: a bar at the top opens the sidebar as a drawer (components/MobileMenu.tsx). */
+.mobile-bar, .drawer-close { display: none; }
 @media (max-width: 760px) {
-  .app { grid-template-columns: 1fr; }
+  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: 100dvh; }
+  .mobile-bar { display: flex; align-items: center; gap: 8px; height: 52px; padding: 0 10px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .mobile-bar .icon-btn { position: relative; width: 40px; height: 40px; color: inherit; }
+  .mobile-bar b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mobile-dot { position: absolute; top: 7px; right: 6px; width: 9px; height: 9px; border-radius: 50%; background: var(--brand); border: 2px solid var(--panel); }
+  .drawer-bg { position: fixed; inset: 0; z-index: 89; background: rgba(15, 23, 42, 0.4); }
   .sidebar { display: none; }
-  .inbox { grid-template-columns: 1fr; }
+  .sidebar.open { display: flex; position: fixed; inset: 0 auto 0 0; z-index: 90; width: min(300px, 86vw); box-shadow: var(--shadow-lg); animation: drawer-in .16s ease-out; }
+  .sidebar.open .nav a { padding-block: 9px; }
+  .drawer-close { display: grid; margin-left: auto; color: inherit; }
   .grid2, .grid3 { grid-template-columns: 1fr; }
   .page { padding: 20px 16px 48px; }
 }
+/* Inbox on phones: one pane at a time, the chat list, the open chat or its contact details (components/Inbox.tsx). */
+@media (min-width: 761px) { .phone-only { display: none !important; } }
+@media (max-width: 760px) {
+  .wide-only { display: none !important; }
+  .main:has(> .inbox) { display: flex; flex-direction: column; overflow: hidden; }
+  .inbox { flex: 1; min-height: 0; height: auto; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+  .inbox:not(.chat-open) > .thread, .inbox.chat-open > .inbox-list, .inbox.info-open > .thread { display: none !important; }
+  .inbox.info-open > .side-panel { display: flex; border-left: 0; padding-top: 0; }
+  .inbox-list { border-right: 0; }
+  /* The open chat takes the whole screen; its back button leads to the list and the menu. */
+  .app:has(.inbox.chat-open) { grid-template-rows: minmax(0, 1fr); }
+  .app:has(.inbox.chat-open) .mobile-bar, .main:has(> .inbox.chat-open) > .banner-info { display: none; }
+  .thread { position: relative; }
+  .thread-head { padding: 8px; gap: 6px; }
+  .thread-head .who { min-width: 0; }
+  .thread-head .icon-btn, .side-panel-head .icon-btn, .thread-wait-back { width: 40px; height: 40px; flex: none; }
+  .thread-head .btn { height: 36px; }
+  .thread-wait-back { position: absolute; top: 8px; left: 8px; }
+  .side-panel-head { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 6px; flex: none; margin: 0 -16px; padding: 8px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .thread-search { padding: 8px; gap: 4px; }
+  .thread-body { padding-inline: 12px; }
+  .bubble { max-width: 85%; }
+  /* Hang the emoji picker from the whole toolbar, not its button, so it stays on screen. */
+  .msg-actions span:has(> .emoji-pop) { position: static !important; }
+  .msg-actions.right .emoji-pop { left: 0; right: auto; }
+  .msg-actions.left .emoji-pop { left: auto; right: 0; }
+  .composer { padding: 8px 10px 10px; }
+  .composer > .row > .tabs { flex: 1; }
+  .inbox .input, .inbox .textarea { font-size: 16px; } /* smaller text makes iPhones zoom in on focus */
+}
+@keyframes drawer-in { from { transform: translateX(-100%); } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .sidebar.open { animation: none; } }
 
 /* ---------- Banners ---------- */
 .banner { padding: 9px 20px; font-size: 13px; border-bottom: 1px solid var(--line); }
@@ -594,7 +649,7 @@ ul.ticks li::before { content: "✓"; color: var(--brand); font-weight: 700; mar
 
 /* ---------- Print (reports → PDF) ---------- */
 @media print {
-  .sidebar, .no-print, .toasts, .banner, .cmdk-bg { display: none !important; }
+  .sidebar, .mobile-bar, .drawer-bg, .no-print, .toasts, .banner, .cmdk-bg { display: none !important; }
   .app { display: block; height: auto; }
   .main { overflow: visible; }
   .page { max-width: none; padding: 0; }

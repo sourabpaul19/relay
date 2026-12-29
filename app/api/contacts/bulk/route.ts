@@ -1,6 +1,7 @@
 import { handler, readBody, str } from "@/lib/api";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import { notify } from "@/lib/activity";
+import { clearCache } from "@/lib/cache";
 import { prisma } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { isAdmin, requireApi } from "@/lib/auth";
@@ -39,9 +40,11 @@ export const POST = handler(async (req) => {
 
   const value = str(b.value, 60);
   let updated = 0;
-  // History entries for the contacts that actually changed.
+  // Runs right after each change: forget cached numbers, then add history entries for the contacts
+  // that actually changed.
   const actor = { userId: user.id, actor: user.name, workspaceId: workspace.id };
   const history = async (changed: string[], type: string, detail: string) => {
+    await clearCache(workspace.id, "contacts");
     for (let i = 0; i < changed.length; i += 5000) {
       await prisma.activity.createMany({
         data: changed.slice(i, i + 5000).map((contactId) => ({ ...actor, contactId, type, detail })),
@@ -122,6 +125,7 @@ export const POST = handler(async (req) => {
       break;
     case "delete":
       updated = (await prisma.contact.deleteMany({ where: { id: { in: ids } } })).count;
+      await clearCache(workspace.id, "contacts");
       break;
   }
 

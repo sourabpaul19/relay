@@ -5,16 +5,17 @@ import LiveNotifier from "@/components/LiveNotifier";
 import { prisma } from "@/lib/db";
 import { requirePage } from "@/lib/auth";
 import { isLive } from "@/lib/whatsapp";
-import { accountAccess, daysLeft, getPlan } from "@/lib/plans";
+import { accountAccess, daysLeft } from "@/lib/plans";
+import { getPlan } from "@/lib/planStore";
 import { APP_NAME } from "@/lib/brand";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const s = await requirePage();
   const acc = s.account;
   const access = accountAccess(acc);
-  const plan = getPlan(acc.plan);
+  const plan = await getPlan(acc.plan);
   const isOwner = acc.ownerId === s.user.id;
-  // Agency white-label: the account's brand replaces the product name for everyone in its workspaces.
+  // White-label plans: the account's brand replaces the product name for everyone in its workspaces.
   const brand = plan.whiteLabel && acc.brandName ? { name: acc.brandName, color: acc.brandColor || null } : { name: APP_NAME, color: null };
 
   const unread = await prisma.contact.count({

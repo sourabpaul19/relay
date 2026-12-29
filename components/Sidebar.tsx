@@ -9,6 +9,7 @@ import { initials } from "@/lib/util";
 import NewWorkspace from "./NewWorkspace";
 import { Icon } from "./Icons";
 import NotificationBell from "./NotificationBell";
+import { DrawerClose, MobileBar, useMobileMenu } from "./MobileMenu";
 
 type Item = { href: string; label: string; icon: React.ReactNode; count?: number };
 
@@ -24,6 +25,7 @@ type Props = {
 
 export default function Sidebar({ brand, user, workspaces, currentId, live, isOwner, unread: initialUnread }: Props) {
   const path = usePathname();
+  const mobile = useMobileMenu(path);
   const [adding, setAdding] = useState(false);
   const [menu, setMenu] = useState(false);
   const [email, setEmail] = useState<{ emailReminders: boolean; emailDigest: boolean; digestHour: number } | null>(null);
@@ -141,9 +143,12 @@ export default function Sidebar({ brand, user, workspaces, currentId, live, isOw
   }
 
   return (
-    <aside className="sidebar">
+    <>
+    <MobileBar menu={mobile} title={brand} count={unread} />
+    <aside id="main-menu" ref={mobile.drawer} className={`sidebar ${mobile.open ? "open" : ""}`}>
       <div className="brand">
         <div className="brand-mark">{brand.slice(0, 1).toUpperCase()}</div> {brand}
+        <DrawerClose onClick={mobile.close} />
       </div>
       <div className="ws-switch">
         <select value={currentId} onChange={(e) => switchTo(e.target.value)} aria-label="Workspace">
@@ -156,13 +161,13 @@ export default function Sidebar({ brand, user, workspaces, currentId, live, isOw
         </select>
       </div>
       <div className="side-tools">
-        <button className="side-search" onClick={() => openSearch()}>
+        <button className="side-search" onClick={() => { mobile.close(); openSearch(); }}>
           {Icon.search} Search…
           <kbd>{isMac ? "⌘" : "Ctrl"} K</kbd>
         </button>
         <NotificationBell />
       </div>
-      <nav className="nav">
+      <nav className="nav" onClick={mobile.close}>
         {groups.map((g, i) => (
           <div key={i} className="nav">
             {g.label && <div className="nav-label">{g.label}</div>}
@@ -215,7 +220,7 @@ export default function Sidebar({ brand, user, workspaces, currentId, live, isOw
               <input type="checkbox" readOnly checked={notify.sound} tabIndex={-1} /> Sound
             </button>
             <hr />
-            <button onClick={() => { setMenu(false); openSearch(">"); }}>{Icon.command} Commands &amp; shortcuts</button>
+            <button onClick={() => { setMenu(false); mobile.close(); openSearch(">"); }}>{Icon.command} Commands &amp; shortcuts</button>
             <Link href="/settings" onClick={() => setMenu(false)}>{Icon.settings} Settings</Link>
             <button onClick={logout}>{Icon.logout} Sign out</button>
           </div>
@@ -231,5 +236,6 @@ export default function Sidebar({ brand, user, workspaces, currentId, live, isOw
         </div>
       )}
     </aside>
+    </>
   );
 }

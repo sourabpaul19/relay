@@ -51,6 +51,11 @@ export const ACTION_LABELS: Record<string, string> = {
   "admin.user_enabled": "Turned a login back on",
   "admin.admin_added": "Added a platform admin",
   "admin.admin_removed": "Removed a platform admin",
+  "admin.plan_created": "Created a plan",
+  "admin.plan_edited": "Edited a plan",
+  "admin.plan_deleted": "Deleted a plan",
+  "admin.razorpay_saved": "Changed Razorpay settings",
+  "admin.razorpay_mode": "Switched payment mode",
   "admin.password_changed": "Changed own password",
   "admin.sessions_revoked": "Signed out other sessions",
 };

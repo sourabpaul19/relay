@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { requireAdminPage } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { getPlan } from "@/lib/plans";
+import { loadPlans, planIn } from "@/lib/planStore";
+import { paidPrices } from "@/lib/razorpayPlans";
 import { actionLabel } from "@/lib/admin";
 import { ago, displayStatus, fmtDate, inr, PAYMENT_TONE, STATUS_LABEL, STATUS_TONE } from "@/lib/adminFormat";
 import { Icon } from "@/components/Icons";
@@ -16,10 +17,10 @@ export default async function Overview() {
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
   const [groups, signups30, signupsPrev, monthPay, activeUsers, totalUsers, workspaces, connected, msgs24, pastDue, ending, expired, suspended, recent, payments, events] =
     await Promise.all([
-      prisma.account.groupBy({ by: ["status", "plan"], _count: { _all: true } }),
+      prisma.account.groupBy({ by: ["status", "plan", "razorpayMode", "razorpayPlanId"], _count: { _all: true } }),
       prisma.account.count({ where: { createdAt: { gte: new Date(now.getTime() - 30 * DAY) } } }),
       prisma.account.count({ where: { createdAt: { gte: new Date(now.getTime() - 60 * DAY), lt: new Date(now.getTime() - 30 * DAY) } } }),
-      prisma.payment.aggregate({ where: { status: "captured", createdAt: { gte: monthStart } }, _sum: { amount: true }, _count: true }),
+      prisma.payment.aggregate({ where: { status: "captured", mode: "live", createdAt: { gte: monthStart } }, _sum: { amount: true }, _count: true }),
       prisma.user.count({ where: { isSuperAdmin: false, lastLoginAt: { gte: new Date(now.getTime() - 7 * DAY) } } }),
       prisma.user.count({ where: { isSuperAdmin: false } }),
       prisma.workspace.count(),
@@ -44,13 +45,17 @@ export default async function Overview() {
         orderBy: { createdAt: "desc" },
         select: { id: true, name: true, plan: true, status: true, trialEndsAt: true, createdAt: true, owner: { select: { email: true } } },
       }),
-      prisma.payment.findMany({ take: 7, orderBy: { createdAt: "desc" }, include: { account: { select: { id: true, name: true } } } }),
+      prisma.payment.findMany({ where: { mode: "live" }, take: 7, orderBy: { createdAt: "desc" }, include: { account: { select: { id: true, name: true } } } }),
       prisma.adminEvent.findMany({ take: 8, orderBy: { createdAt: "desc" }, where: { action: { not: "admin.signed_in" } } }),
     ]);
 
   const count = (s: string) => groups.filter((g) => g.status === s).reduce((a, g) => a + g._count._all, 0);
-  const mrr = groups.filter((g) => g.status === "active" || g.status === "past_due").reduce((a, g) => a + getPlan(g.plan).price * g._count._all, 0);
-  const paying = count("active") + count("past_due");
+  // Test-mode subscriptions bring in no money, so they aren't counted as paying.
+  const real = groups.filter((g) => (g.status === "active" || g.status === "past_due") && g.razorpayMode !== "test");
+  const [plans, prices] = await Promise.all([loadPlans(), paidPrices()]);
+  // Subscribers keep the price they signed up at.
+  const mrr = real.reduce((a, g) => a + (prices[g.razorpayPlanId ?? ""] ?? planIn(plans, g.plan).price) * g._count._all, 0);
+  const paying = real.reduce((a, g) => a + g._count._all, 0);
   const trend = signups30 - signupsPrev;
   const hour = Number(now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", hour12: false }));
   const greet = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
@@ -158,7 +163,7 @@ export default async function Overview() {
               <li key={p.id}>
                 <span style={{ minWidth: 0 }}>
                   <Link href={`/admin/accounts/${p.account.id}`}>{p.account.name}</Link>
-                  <div className="faint small">{p.plan ? getPlan(p.plan).name : "–"} · {fmtDate(p.createdAt)}</div>
+                  <div className="faint small">{p.plan ? planIn(plans, p.plan).name : "–"} · {fmtDate(p.createdAt)}</div>
                 </span>
                 <span className={`badge ${PAYMENT_TONE[p.status] ?? ""}`}>{p.status}</span>
                 <b className="adm-when">{inr(p.amount / 100)}</b>

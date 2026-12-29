@@ -1,5 +1,6 @@
 // Accepting a team invite. New users set their name + password; existing users sign in first.
 import { handler, readBody, str } from "@/lib/api";
+import { clearCache } from "@/lib/cache";
 import { prisma } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { getSession, hashPassword, hashToken, startSession, validatePassword } from "@/lib/auth";
@@ -39,6 +40,7 @@ export const POST = handler(async (req) => {
     }),
     prisma.invite.update({ where: { id: invite.id }, data: { acceptedAt: new Date() } }),
   ]);
+  await clearCache(invite.workspaceId, "stats"); // the team tables list every member
   await startSession(user.id, invite.workspaceId);
   await audit({
     accountId: invite.workspace.accountId,

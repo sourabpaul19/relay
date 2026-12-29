@@ -27,11 +27,10 @@ Set at least:
 | `DOMAIN` | `crm.yourdomain.com` |
 | `POSTGRES_PASSWORD` | `openssl rand -hex 24` |
 | `AUTH_SECRET` | `openssl rand -hex 32` |
-| `ENCRYPTION_KEY` | `openssl rand -hex 32` (keep it safe: it decrypts saved WhatsApp tokens) |
-| `WHATSAPP_VERIFY_TOKEN` | any random string |
-| `WHATSAPP_APP_SECRET` | from your Meta app |
+| `ENCRYPTION_KEY` | `openssl rand -hex 32` (keep it safe: it decrypts saved WhatsApp and Razorpay secrets) |
+| `WHATSAPP_VERIFY_TOKEN` | any random string; only if customers use your Meta app |
+| `WHATSAPP_APP_SECRET` | from your Meta app; only if customers use it |
 | `SMTP_URL`, `EMAIL_FROM` | your email provider (Amazon SES, Postmark, Brevo, Zoho…) |
-| `RAZORPAY_*` | see "Selling it" in the README |
 | `NEXT_PUBLIC_APP_NAME` | your product name |
 
 `DATABASE_URL`, `REDIS_URL` and `APP_URL` are set by `docker-compose.yml`, so leave them as they are.
@@ -55,8 +54,8 @@ Check health anytime: `curl https://crm.yourdomain.com/api/health`.
 
 ## 4. Connect the webhooks
 
-- **Meta** → WhatsApp → Configuration: callback `https://crm.yourdomain.com/api/webhooks/whatsapp`, your verify token, subscribe to `messages`.
-- **Razorpay** → Webhooks: `https://crm.yourdomain.com/api/webhooks/razorpay` (events listed in the README).
+- **Your own Meta app**, if customers share it → WhatsApp → Configuration: callback `https://crm.yourdomain.com/api/webhooks/whatsapp`, your verify token, subscribe to `messages`. Customers with their own Meta app find their webhook details in Settings.
+- **Razorpay** → Webhooks: `https://crm.yourdomain.com/api/webhooks/razorpay`. Enter the keys and webhook secret at `/admin/razorpay` (see "Selling it" in the README).
 
 ## 5. Backups
 
@@ -92,6 +91,6 @@ cd /opt/relay && git pull && docker compose up -d --build
 | Symptom | Check |
 |---|---|
 | No HTTPS / certificate errors | DNS must point at the server *before* starting; ports 80 and 443 must be open. `docker compose logs caddy` |
-| Messages not arriving | Meta webhook subscribed to `messages`? `WHATSAPP_APP_SECRET` correct? `docker compose logs app worker` |
+| Messages not arriving | Meta webhook subscribed to `messages`? App secret correct (in Settings, or `WHATSAPP_APP_SECRET`)? `docker compose logs app worker` |
 | Broadcasts stuck on "Queued" | The worker must be running: `docker compose ps worker` |
 | Emails not sent | Without `SMTP_URL` they're printed to `docker compose logs app`. Invite links are also shown in Settings. |

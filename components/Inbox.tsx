@@ -1,9 +1,11 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { api, subscribeEvents, uploadMedia, type UploadedMedia } from "@/lib/client";
 import { activeConversation } from "@/lib/notify";
+import { CHAT_PAGE, MESSAGE_PAGE } from "@/lib/paging";
+import { requestIds } from "@/lib/requestId";
 import { describeWaError, explainWaError } from "@/lib/waErrors";
 import { countVars, fmtAgo, fmtBytes, fmtDateTime, fmtMoney, fmtPhone, fmtTime, initials, isMediaPlaceholder, renderTemplate } from "@/lib/util";
 import { EmojiButton } from "./EmojiPicker";
@@ -79,6 +81,7 @@ type History = { received: number; sent: number; notes: number; firstMessageAt: 
 type Detail = {
   contact: Contact;
   messages: Msg[];
+  hasOlder: boolean;
   tasks: Task[];
   appointments: Appt[];
   appointmentSettings: ApptSettings;
@@ -104,6 +107,9 @@ const FILTERS = [
   ["closed", "Closed"],
 ] as const;
 
+/** Phones show one pane at a time: the chat list, the chat, or its contact details (globals.css, same width). */
+const isPhone = () => window.matchMedia("(max-width: 760px)").matches;
+
 type Adv = { unread: boolean; waiting: boolean; window: boolean; stage: string; tag: string; assignee: string; sort: string };
 const NO_ADV: Adv = { unread: false, waiting: false, window: false, stage: "", tag: "", assignee: "", sort: "recent" };
 
@@ -122,6 +128,7 @@ export default function Inbox({ me, members, stages, tags, templates, quickRepli
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [activeId, setActiveId] = useState<string | null>(initialId);
   const [detail, setDetail] = useState<Detail | null>(null);
+  const [showInfo, setShowInfo] = useState(false); // phones only: contact details in place of the chat
   const [simOpen, setSimOpen] = useState(false);
   const [find, setFind] = useState(params.get("find") || "");
   const filterRef = useRef<HTMLDivElement>(null);
@@ -130,6 +137,9 @@ export default function Inbox({ me, members, stages, tags, templates, quickRepli
   useEffect(() => {
     const c = params.get("c");
     if (c) setActiveId(c);
+    // The phone's own back button, or the Inbox link in the menu. The address bar is already current; `params` can lag.
+    else if (activeRef.current && isPhone() && !new URLSearchParams(window.location.search).has("c")) showList();
+    setShowInfo(!!c && params.get("info") === "1");
     setFind(params.get("find") || "");
     const f = params.get("f");
     if (f === "unread" || f === "waiting") setAdv((a) => ({ ...a, [f]: true }));
@@ -165,24 +175,46 @@ export default function Inbox({ me, members, stages, tags, templates, quickRepli
   if (adv.assignee) query.set("assignee", adv.assignee);
   const qs = query.toString();
 
+  // "Load older" raises these limits, so live refreshes keep the older chats and messages on screen.
+  const [chatPage, setChatPage] = useState({ qs, limit: CHAT_PAGE });
+  const [msgPage, setMsgPage] = useState({ id: activeId, limit: MESSAGE_PAGE });
+  const chatLimit = chatPage.qs === qs ? chatPage.limit : CHAT_PAGE;
+  const msgLimit = msgPage.id === activeId ? msgPage.limit : MESSAGE_PAGE;
+  const [moreChats, setMoreChats] = useState(false);
+  const [loadedChats, setLoadedChats] = useState(0); // limit the list on screen was loaded with
+  const [loadedMsgs, setLoadedMsgs] = useState(0);
+  // Replies can arrive out of order: one older than what is on screen is ignored.
+  const listReq = useRef({ sent: 0, shown: 0 });
+  const detailReq = useRef({ sent: 0, shown: 0 });
+
   const loadList = useCallback(async () => {
+    const req = ++listReq.current.sent;
     try {
-      const r = await api<{ conversations: Conv[]; counts: Record<string, number> }>(`/api/conversations?${qs}`);
+      const r = await api<{ conversations: Conv[]; counts: Record<string, number>; hasMore: boolean }>(`/api/conversations?${qs}&limit=${chatLimit}`);
+      if (req < listReq.current.shown) return;
+      listReq.current.shown = req;
       setConvs(r.conversations);
       setCounts(r.counts);
+      setMoreChats(r.hasMore);
+      setLoadedChats(chatLimit);
     } catch {
       /* transient; next poll retries */
     }
-  }, [qs]);
+  }, [qs, chatLimit]);
 
   const loadDetail = useCallback(async () => {
     if (!activeId) return;
+    const req = ++detailReq.current.sent;
     try {
-      setDetail(await api<Detail>(`/api/conversations/${activeId}`));
+      const d = await api<Detail>(`/api/conversations/${activeId}?limit=${msgLimit}`);
+      if (req < detailReq.current.shown || activeRef.current !== activeId) return;
+      detailReq.current.shown = req;
+      setDetail(d);
+      setLoadedMsgs(msgLimit);
     } catch {
       /* ignore */
     }
-  }, [activeId]);
+  }, [activeId, msgLimit]);
 
   // Real-time: server-sent events trigger reloads. Polling stays on as a slow safety net,
   // and speeds up whenever the live stream is disconnected.
@@ -216,8 +248,8 @@ export default function Inbox({ me, members, stages, tags, templates, quickRepli
     return () => clearInterval(t);
   }, [loadList, live]);
 
+  useEffect(() => setDetail(null), [activeId]);
   useEffect(() => {
-    setDetail(null);
     if (!activeId) return;
     loadDetail();
     const t = setInterval(loadDetail, live ? 30000 : 3000);
@@ -228,6 +260,38 @@ export default function Inbox({ me, members, stages, tags, templates, quickRepli
     loadList();
     loadDetail();
   };
+
+  // On phones each pane is a step in the browser history, so the phone's back button works like ours.
+  function pushPane(from: string, to: string) {
+    window.history.replaceState({ inboxPane: window.history.state?.inboxPane }, "", from);
+    window.history.pushState({ inboxPane: true }, "", to);
+  }
+  /** Goes back a step if we added one; a chat opened from a link has no list behind it, so swap the address. */
+  function popPane(to: string) {
+    if (window.history.state?.inboxPane) window.history.back();
+    else window.history.replaceState(null, "", to);
+  }
+  function showList() {
+    setActiveId(null);
+    listRef.current(); // the chat just read shouldn't still look unread
+  }
+  function openChat(id: string) {
+    if (isPhone()) pushPane("/inbox", `/inbox?c=${id}`);
+    setActiveId(id);
+  }
+  function closeChat() {
+    popPane("/inbox");
+    showList();
+  }
+  const chatUrl = () => `/inbox?${new URLSearchParams({ c: activeId ?? "", ...(find && { find }) })}`;
+  function openInfo() {
+    pushPane(chatUrl(), `${chatUrl()}&info=1`);
+    setShowInfo(true);
+  }
+  function closeInfo() {
+    popPane(chatUrl());
+    setShowInfo(false);
+  }
 
   const memberName = (id: string | null) => members.find((m) => m.id === id)?.name;
   const stageOf = (id: string | null) => stages.find((s) => s.id === id);
@@ -242,7 +306,7 @@ export default function Inbox({ me, members, stages, tags, templates, quickRepli
   if (adv.sort !== "recent") pills.push([adv.sort === "oldest" ? "Oldest first" : "Longest waiting first", () => setAdv({ ...adv, sort: "recent" })]);
 
   return (
-    <div className="inbox">
+    <div className={`inbox ${activeId ? "chat-open" : ""} ${showInfo ? "info-open" : ""}`}>
       {/* -------- Conversation list -------- */}
       <div className="inbox-list">
         <div className="inbox-list-head">
@@ -355,7 +419,7 @@ export default function Inbox({ me, members, stages, tags, templates, quickRepli
             const st = stageOf(c.stageId);
             const unread = c.unread > 0 && c.id !== activeId;
             return (
-              <div key={c.id} className={`conv ${c.id === activeId ? "on" : ""} ${unread ? "is-unread" : ""}`} onClick={() => setActiveId(c.id)}>
+              <div key={c.id} className={`conv ${c.id === activeId ? "on" : ""} ${unread ? "is-unread" : ""}`} onClick={() => openChat(c.id)}>
                 <div className="avatar">{initials(c.name || c.phone)}</div>
                 <div className="conv-main">
                   <div className="conv-top">
@@ -386,6 +450,13 @@ export default function Inbox({ me, members, stages, tags, templates, quickRepli
               </div>
             );
           })}
+          {moreChats && !!convs?.length && (
+            <div className="load-older">
+              <button className="btn btn-sm" disabled={loadedChats !== chatLimit} onClick={() => setChatPage({ qs, limit: chatLimit + CHAT_PAGE })}>
+                {loadedChats !== chatLimit ? "Loading…" : adv.sort === "recent" ? "Load older chats" : "Load more chats"}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -400,10 +471,15 @@ export default function Inbox({ me, members, stages, tags, templates, quickRepli
           sandbox={sandbox}
           find={find}
           onFind={setFind}
+          loadingOlder={loadedMsgs !== msgLimit}
+          onOlder={() => setMsgPage({ id: activeId, limit: msgLimit + MESSAGE_PAGE })}
           onChange={refresh}
+          onBack={closeChat}
+          onInfo={openInfo}
         />
       ) : (
         <div className="thread" style={{ display: "grid", placeItems: "center" }}>
+          <button className="icon-btn phone-only thread-wait-back" onClick={closeChat} aria-label="Back to chats">{Icon.arrowLeft}</button>
           <div className="empty">
             <div className="empty-icon">{activeId ? "⏳" : "👈"}</div>
             {activeId ? "Loading…" : "Pick a conversation to start replying"}
@@ -413,7 +489,7 @@ export default function Inbox({ me, members, stages, tags, templates, quickRepli
 
       {/* -------- Contact panel -------- */}
       {detail ? (
-        <ContactPanel key={`panel-${detail.contact.id}`} detail={detail} members={members} stages={stages} me={me} sandbox={sandbox} onChange={refresh} />
+        <ContactPanel key={`panel-${detail.contact.id}`} detail={detail} members={members} stages={stages} me={me} sandbox={sandbox} onChange={refresh} onBack={closeInfo} />
       ) : (
         <div className="side-panel" />
       )}
@@ -425,7 +501,7 @@ export default function Inbox({ me, members, stages, tags, templates, quickRepli
           onClose={() => setSimOpen(false)}
           onSent={(id) => {
             setSimOpen(false);
-            setActiveId(id);
+            openChat(id);
             refresh();
           }}
         />
@@ -451,7 +527,11 @@ function Thread({
   sandbox,
   find,
   onFind,
+  loadingOlder,
+  onOlder,
   onChange,
+  onBack,
+  onInfo,
 }: {
   detail: Detail;
   me: string;
@@ -460,12 +540,16 @@ function Thread({
   sandbox: boolean;
   find: string;
   onFind: (q: string) => void;
+  loadingOlder: boolean;
+  onOlder: () => void;
   onChange: () => void;
+  onBack: () => void;
+  onInfo: () => void;
 }) {
   const c = detail.contact;
   const customerName = c.name || fmtPhone(c.phone);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const lastCount = useRef(0);
+  const lastMsg = useRef<string | undefined>(undefined);
   const [replyTo, setReplyTo] = useState<Msg | null>(null);
   const [actionErr, setActionErr] = useState("");
 
@@ -481,7 +565,7 @@ function Thread({
   function jumpTo(id: string) {
     const el = bodyRef.current?.querySelector<HTMLElement>(`[data-mid="${id}"]`);
     if (!el) {
-      setActionErr("That message is older than what's loaded here.");
+      setActionErr(detail.hasOlder ? "That message is older than what's loaded here. Use “Load older messages” at the top of the chat." : "That message isn't in this chat any more.");
       return;
     }
     el.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -506,13 +590,24 @@ function Thread({
     if (find) setSearching(true);
   }, [find]);
 
+  const newestId = detail.messages.at(-1)?.id;
   useEffect(() => {
     if (term) return; // while searching, don't yank the view to the bottom
-    if (detail.messages.length !== lastCount.current) {
-      lastCount.current = detail.messages.length;
+    if (newestId !== lastMsg.current) {
+      lastMsg.current = newestId;
       bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight });
     }
-  }, [detail.messages.length, term]);
+  }, [newestId, term]);
+
+  // Older messages are added above: keep the ones being read where they are.
+  const fromBottom = useRef(0);
+  const oldestId = detail.messages[0]?.id;
+  const topId = useRef(oldestId);
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (el && topId.current !== oldestId && fromBottom.current) el.scrollTop = el.scrollHeight - fromBottom.current;
+    topId.current = oldestId;
+  }, [oldestId]);
 
   // Photos and videos load after the list renders and push it taller: stay pinned to the bottom if we were there.
   useEffect(() => {
@@ -520,10 +615,12 @@ function Thread({
     if (!el) return;
     let pinned = true;
     const onScroll = () => {
-      pinned = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+      fromBottom.current = el.scrollHeight - el.scrollTop;
+      pinned = fromBottom.current - el.clientHeight < 80;
     };
     const onLoad = () => {
       if (pinned) el.scrollTop = el.scrollHeight;
+      fromBottom.current = el.scrollHeight - el.scrollTop;
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     el.addEventListener("load", onLoad, true); // media load events don't bubble; capture them
@@ -590,6 +687,7 @@ function Thread({
         </div>
       )}
       <div className="thread-head">
+        <button className="icon-btn phone-only" onClick={onBack} aria-label="Back to chats">{Icon.arrowLeft}</button>
         <div className="avatar">{initials(c.name || c.phone)}</div>
         <div className="who">
           <div style={{ fontWeight: 600 }}>{c.name || fmtPhone(c.phone)}</div>
@@ -607,7 +705,7 @@ function Thread({
           {Icon.search}
         </button>
         {c.assigneeId !== me && (
-          <button className="btn btn-sm" onClick={() => patch({ assigneeId: me })} title="Assign to me" aria-label="Assign to me">
+          <button className="btn btn-sm wide-only" onClick={() => patch({ assigneeId: me })} title="Assign to me" aria-label="Assign to me">
             {Icon.user}
             <span className="lbl">Assign to me</span>
           </button>
@@ -621,7 +719,7 @@ function Thread({
           <button className="btn btn-sm" onClick={() => patch({ status: "open" })}>Reopen</button>
         )}
         <select
-          className="select"
+          className="select wide-only"
           style={{ width: 112, height: 28 }}
           value={c.status}
           onChange={(e) => patch({ status: e.target.value })}
@@ -631,6 +729,7 @@ function Thread({
           <option value="pending">Pending</option>
           <option value="closed">Closed</option>
         </select>
+        <button className="icon-btn phone-only" onClick={onInfo} title="Contact details" aria-label="Contact details">{Icon.info}</button>
       </div>
 
       {searching && (
@@ -651,7 +750,7 @@ function Thread({
             />
           </div>
           <span className="small muted num" style={{ minWidth: 64, textAlign: "center" }}>
-            {term ? (hits.length ? `${(hitIndex % hits.length) + 1} of ${hits.length}` : "No matches") : ""}
+            {term ? (hits.length ? `${(hitIndex % hits.length) + 1} of ${hits.length}` : detail.hasOlder ? "No matches yet" : "No matches") : ""}
           </span>
           <button className="icon-btn" disabled={hits.length < 2} onClick={() => setHitIndex((i) => i + 1)} aria-label="Previous (older) match">↑</button>
           <button className="icon-btn" disabled={hits.length < 2} onClick={() => setHitIndex((i) => i - 1 + hits.length)} aria-label="Next (newer) match">↓</button>
@@ -662,6 +761,13 @@ function Thread({
       <div className="thread-body" ref={bodyRef}>
         {detail.messages.length === 0 && (
           <div className="empty">No messages yet. Start with an approved template below.</div>
+        )}
+        {detail.hasOlder && (
+          <div className="load-older">
+            <button className="btn btn-sm" disabled={loadingOlder} onClick={onOlder}>
+              {loadingOlder ? "Loading…" : "Load older messages"}
+            </button>
+          </div>
         )}
         {rows.map((row) => {
           const day = new Date(row.at).toDateString();
@@ -903,12 +1009,24 @@ function Composer({
     };
   });
 
+  // Retrying after a lost connection repeats the same request id, so the customer gets one message.
+  const [ids] = useState(requestIds);
+  async function post(payload: Record<string, unknown>) {
+    const r = await api<{ error?: string }>("/api/messages", "POST", { ...payload, requestId: ids.idFor(payload) });
+    ids.done();
+    return r;
+  }
+
+  const voiceUpload = useRef<{ file: File; media: UploadedMedia } | null>(null); // kept for a retry
   async function sendVoice(n: VoiceNote) {
     setErr("");
     setBusy(true);
     try {
-      const m = await uploadMedia(n.file, { voice: n.voice });
-      const r = await api<{ error?: string }>("/api/messages", "POST", { contactId: contact.id, mediaId: m.id, replyToId: quoting?.id });
+      if (voiceUpload.current?.file !== n.file) {
+        voiceUpload.current = { file: n.file, media: await uploadMedia(n.file, { voice: n.voice }) };
+      }
+      const m = voiceUpload.current.media;
+      const r = await post({ contactId: contact.id, mediaId: m.id, replyToId: quoting?.id });
       if (r.error) setErr(`WhatsApp didn't send the voice message. ${describeWaError(r.error)}`);
       recorder.cancel();
       onCancelReply();
@@ -928,7 +1046,7 @@ function Composer({
       if (mode === "template") {
         if (!tpl) throw new Error("Choose a template.");
         if (needsHeaderMedia && !headerMedia) throw new Error(`This template needs a ${tpl.headerType.toLowerCase()} header. Attach one first.`);
-        r = await api("/api/messages", "POST", {
+        r = await post({
           contactId: contact.id,
           templateId: tpl.id,
           variables: vars.slice(0, nVars),
@@ -938,13 +1056,13 @@ function Composer({
         setVars([]);
         setHeaderMedia(null);
       } else if (attachment && mode === "reply") {
-        r = await api("/api/messages", "POST", { contactId: contact.id, mediaId: attachment.id, text, replyToId: quoting?.id });
+        r = await post({ contactId: contact.id, mediaId: attachment.id, text, replyToId: quoting?.id });
         clearAttachment();
         setText("");
         onCancelReply();
       } else {
         if (!text.trim()) return;
-        r = await api("/api/messages", "POST", { contactId: contact.id, text, note: mode === "note", replyToId: quoting?.id });
+        r = await post({ contactId: contact.id, text, note: mode === "note", replyToId: quoting?.id });
         setText("");
         onCancelReply();
       }
@@ -985,7 +1103,7 @@ function Composer({
           </button>
         </div>
         <span className="spacer" />
-        {sandbox && <span className="badge amber">Sandbox: messages aren't sent to WhatsApp</span>}
+        {sandbox && <span className="badge amber"><span>Sandbox<span className="wide-only">: messages aren&apos;t sent to WhatsApp</span></span></span>}
       </div>
 
       {replyBlocked && (
@@ -1180,7 +1298,7 @@ function Composer({
                   {Icon.slash}
                 </button>
               )}
-              <span className="faint small" style={{ marginLeft: 6 }}>
+              <span className="faint small wide-only" style={{ marginLeft: 6 }}>
                 <kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line
               </span>
               <span className="spacer" />
@@ -1225,6 +1343,7 @@ function ContactPanel({
   me,
   sandbox,
   onChange,
+  onBack,
 }: {
   detail: Detail;
   members: Member[];
@@ -1232,6 +1351,7 @@ function ContactPanel({
   sandbox: boolean;
   stages: StageT[];
   onChange: () => void;
+  onBack: () => void;
 }) {
   const c = detail.contact;
   const [tag, setTag] = useState("");
@@ -1269,6 +1389,10 @@ function ContactPanel({
 
   return (
     <div className="side-panel">
+      <div className="side-panel-head phone-only">
+        <button className="icon-btn" onClick={onBack} aria-label="Back to chat">{Icon.arrowLeft}</button>
+        <b>Contact details</b>
+      </div>
       <section>
         <h3>Contact</h3>
         <input className="input" defaultValue={c.name} placeholder="Name" onBlur={blurSave("name")} />
@@ -1286,6 +1410,14 @@ function ContactPanel({
             </option>
           ))}
         </select>
+        <label className="field phone-only">
+          Chat status
+          <select className="select" value={c.status} onChange={(e) => patch({ status: e.target.value })}>
+            <option value="open">Open</option>
+            <option value="pending">Pending</option>
+            <option value="closed">Closed</option>
+          </select>
+        </label>
         <label className="field">
           Deal value
           <input

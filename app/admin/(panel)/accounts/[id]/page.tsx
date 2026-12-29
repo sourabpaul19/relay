@@ -2,7 +2,9 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireAdminPage } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { accountAccess, getPlan } from "@/lib/plans";
+import { accountAccess, rupees, TRIAL } from "@/lib/plans";
+import { loadPlans, planIn } from "@/lib/planStore";
+import { planOfRazorpay } from "@/lib/razorpayPlans";
 import { usage } from "@/lib/limits";
 import { actionLabel } from "@/lib/admin";
 import { ago, displayStatus, fmtDate, fmtDateTime, inr, PAYMENT_TONE, STATUS_LABEL, STATUS_TONE } from "@/lib/adminFormat";
@@ -61,10 +63,11 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
     p.roles.push(a.workspaces.length > 1 ? `${role} in ${m.workspace.name}` : role);
     people.set(m.userId, p);
   }
-  const plan = getPlan(a.plan);
+  const [plans, paying] = await Promise.all([loadPlans(), planOfRazorpay(a.razorpaySubscriptionId && a.razorpayPlanId)]);
+  const plan = planIn(plans, a.plan);
   const st = displayStatus(a);
   const access = accountAccess(a);
-  const revenue = a.payments.filter((p) => p.status === "captured").reduce((s, p) => s + p.amount, 0) / 100;
+  const revenue = a.payments.filter((p) => p.status === "captured" && p.mode === "live").reduce((s, p) => s + p.amount, 0) / 100;
   const lastBy = new Map(lastMsg.map((l) => [l.workspaceId, l._max.createdAt]));
   const msgIn = traffic.find((t) => t.direction === "in")?._count._all ?? 0;
   const msgOut = traffic.find((t) => t.direction === "out")?._count._all ?? 0;
@@ -92,10 +95,11 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
         </div>
         <span className="spacer" />
         <AccountActions
+          plans={plans.map((p) => ({ id: p.id, name: p.id === TRIAL ? p.name : `${p.name} · ${rupees(p.price * 100)}${p.active ? "" : " (not on sale)"}` }))}
           account={{
             id: a.id, name: a.name, plan: a.plan, status: a.status,
             trialEndsAt: a.trialEndsAt?.toISOString() ?? null, currentPeriodEnd: a.currentPeriodEnd?.toISOString() ?? null,
-            liveSubscription: !!a.razorpaySubscriptionId && (a.status === "active" || a.status === "past_due"),
+            liveSubscription: !!a.razorpaySubscriptionId && a.razorpayMode !== "test" && a.status !== "cancelled",
             users: people.size,
           }}
         />
@@ -110,7 +114,7 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
           <section className="card">
             <div className="card-head"><h2>Subscription</h2></div>
             <dl className="adm-kv">
-              <dt>Plan</dt><dd>{plan.name} · {plan.price ? `${inr(plan.price)} a month` : "free"}</dd>
+              <dt>Plan</dt><dd>{plan.name} · {plan.price ? `${inr(plan.price)} a month` : "free"}{paying && <span className="faint"> (pays {rupees(paying.amount)})</span>}</dd>
               <dt>Status</dt><dd>{STATUS_LABEL[st] ?? st}{a.cancelAtPeriodEnd ? " · cancels at the end of the period" : ""}</dd>
               {a.status === "trialing" ? (
                 <><dt>Trial ends</dt><dd>{fmtDate(a.trialEndsAt)} <span className="faint">({ago(a.trialEndsAt)})</span></dd></>
@@ -119,8 +123,8 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
               )}
               <dt>Can send messages</dt><dd>{access.active ? <span className="good">Yes</span> : <span className="bad">No</span>}</dd>
               <dt>Lifetime revenue</dt><dd>{inr(revenue)}</dd>
-              <dt>Billing</dt><dd>{a.razorpaySubscriptionId ? <code>{a.razorpaySubscriptionId}</code> : <span className="faint">No Razorpay subscription (manual or trial)</span>}</dd>
-              {a.pendingPlan && (<><dt>Pending plan</dt><dd>{getPlan(a.pendingPlan).name} (applies when payment goes through)</dd></>)}
+              <dt>Billing</dt><dd>{a.razorpaySubscriptionId ? <><code>{a.razorpaySubscriptionId}</code>{a.razorpayMode === "test" && <span className="badge amber" style={{ marginLeft: 6 }}>test mode</span>}</> : <span className="faint">No Razorpay subscription (manual or trial)</span>}</dd>
+              {a.pendingPlan && (<><dt>Pending plan</dt><dd>{planIn(plans, a.pendingPlan).name} (applies when payment goes through)</dd></>)}
               {plan.whiteLabel && (<><dt>Brand</dt><dd>{a.brandName || <span className="faint">not set</span>}{a.brandColor && <span className="adm-swatch" style={{ background: a.brandColor }} />}</dd></>)}
               <dt>Account ID</dt><dd><code>{a.id}</code></dd>
             </dl>
@@ -192,8 +196,8 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
                 {a.payments.map((p) => (
                   <tr key={p.id}>
                     <td>{fmtDateTime(p.createdAt)}</td>
-                    <td>{p.plan ? getPlan(p.plan).name : "–"}</td>
-                    <td><span className={`badge ${PAYMENT_TONE[p.status] ?? ""}`}>{p.status}</span></td>
+                    <td>{p.plan ? planIn(plans, p.plan).name : "–"}</td>
+                    <td><span className={`badge ${PAYMENT_TONE[p.status] ?? ""}`}>{p.status}</span>{p.mode === "test" && <span className="badge amber" style={{ marginLeft: 6 }}>test</span>}</td>
                     <td className="r">{inr(p.amount / 100)}</td>
                     <td><code className="small">{p.razorpayPaymentId}</code></td>
                   </tr>

@@ -4,6 +4,8 @@ import { HttpError } from "@/lib/errors";
 import { requireApi } from "@/lib/auth";
 import { encrypt } from "@/lib/crypto";
 import { audit } from "@/lib/audit";
+import { subscribeApp } from "@/lib/whatsapp";
+import { describeWaError } from "@/lib/waErrors";
 import { parseOffsets } from "@/lib/appointments";
 
 export const PATCH = handler(async (req) => {
@@ -20,6 +22,9 @@ export const PATCH = handler(async (req) => {
       waPin: null,
       waBusinessId: null,
       waConnectedVia: null,
+      waAppSecret: null,
+      waWebhookVerifiedAt: null,
+      waWebhookLastAt: null,
     });
   }
   if ("name" in b) {
@@ -81,14 +86,22 @@ export const PATCH = handler(async (req) => {
   if (typeof b.waAccessToken === "string" && b.waAccessToken.trim()) {
     data.waAccessToken = encrypt(b.waAccessToken.trim());
   }
+  if (typeof b.waAppSecret === "string" && b.waAppSecret.trim()) {
+    const secret = b.waAppSecret.trim();
+    if (!/^[0-9a-f]{32}$/i.test(secret)) {
+      throw new HttpError(400, "That doesn't look like a Meta app secret. It's 32 letters and numbers, under App settings → Basic → App secret.");
+    }
+    data.waAppSecret = encrypt(secret);
+  }
 
   // Typing IDs or a token in by hand makes this a manual connection.
   if (b.disconnect !== true && ((data.waPhoneNumberId !== undefined && data.waPhoneNumberId !== workspace.waPhoneNumberId) || data.waAccessToken !== undefined)) {
     data.waConnectedVia = "manual";
   }
 
+  let saved;
   try {
-    await prisma.workspace.update({ where: { id: workspace.id }, data });
+    saved = await prisma.workspace.update({ where: { id: workspace.id }, data });
   } catch (e) {
     if (isUniqueError(e)) {
       throw new HttpError(409, "That phone number ID is already connected to another workspace.");
@@ -104,5 +117,16 @@ export const PATCH = handler(async (req) => {
     detail: changed.join(", "),
     req,
   });
-  return { ok: true };
+
+  // Meta only sends a WhatsApp account's messages to apps subscribed to it, so do that step for them.
+  let warning = "";
+  const newConnection = !!data.waAccessToken || (!!data.waBusinessAccountId && data.waBusinessAccountId !== workspace.waBusinessAccountId);
+  if (newConnection && saved.waAccessToken && saved.waBusinessAccountId) {
+    try {
+      await subscribeApp(saved);
+    } catch (e) {
+      warning = `Saved, but Meta didn't turn on incoming messages for this WhatsApp account. ${describeWaError(e instanceof Error ? e.message : String(e))}`;
+    }
+  }
+  return { ok: true, warning };
 });

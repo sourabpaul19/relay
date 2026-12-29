@@ -1,7 +1,9 @@
 // Platform reports for the product owner (super admin): revenue, growth, plans and per-account usage
 // across every customer account. Aggregates only: no message text or contact details leave this module.
 import { prisma } from "./db";
-import { getPlan, PLANS, TRIAL_DAYS } from "./plans";
+import { TRIAL_DAYS, type Plan } from "./plans";
+import { loadPlans, planIn } from "./planStore";
+import { paidPrices } from "./razorpayPlans";
 
 const DAY = 86400_000;
 export const REPORT_TZ = "Asia/Kolkata";
@@ -46,9 +48,14 @@ export type RawAccount = {
   workspaceIds: string[];
   connectedWorkspaces: number;
   seats: number;
+  /** On a test-mode subscription, which brings in no money. */
+  test?: boolean;
+  /** What the subscription pays a month, if that isn't today's plan price. */
+  pays?: number;
 };
 export type RawPayment = { accountId: string; amount: number; createdAt: Date; razorpayPaymentId: string; plan: string | null };
 export type RawInput = {
+  plans: Plan[];
   accounts: RawAccount[];
   payments: RawPayment[]; // captured payments, all time
   messages: { workspaceId: string; direction: string; n: number }[]; // within the period, notes excluded
@@ -58,6 +65,8 @@ export type RawInput = {
 };
 
 export const PAYING = new Set(["active", "past_due"]);
+const isPaying = (a: RawAccount) => PAYING.has(a.status) && !a.test;
+const monthlyPrice = (a: RawAccount, plans: Plan[]) => a.pays ?? planIn(plans, a.plan).price;
 const RISK_DAYS = 14;
 const NEAR_LIMIT = 0.8;
 const TRIAL_SOON_DAYS = 3;
@@ -140,9 +149,10 @@ export function computePlatformReport(raw: RawInput, now: Date, months: number) 
   }));
 
   // Plans.
-  const planRows = Object.values(PLANS).map((p) => {
+  const planRows = raw.plans.map((p) => {
     const of = raw.accounts.filter((a) => a.plan === p.id);
-    const paying = of.filter((a) => PAYING.has(a.status)).length;
+    const payers = of.filter(isPaying);
+    const paying = payers.length;
     return {
       plan: p.id,
       name: p.name,
@@ -152,13 +162,13 @@ export function computePlatformReport(raw: RawInput, now: Date, months: number) 
       trialing: of.filter((a) => a.status === "trialing").length,
       cancelled: of.filter((a) => a.status === "cancelled").length,
       suspended: of.filter((a) => a.status === "suspended").length,
-      mrr: paying * p.price,
+      mrr: payers.reduce((s, a) => s + monthlyPrice(a, raw.plans), 0),
     };
   });
 
   // Per-account usage and flags.
   const accounts: AccountUsage[] = raw.accounts.map((a) => {
-    const plan = getPlan(a.plan);
+    const plan = planIn(raw.plans, a.plan);
     const contacts = a.workspaceIds.reduce((s, w) => s + (raw.contacts[w] ?? 0), 0);
     const broadcastsMonth = a.workspaceIds.reduce((s, w) => s + (raw.broadcastsThisMonth[w] ?? 0), 0);
     const lastMsg = a.workspaceIds.reduce<Date | null>((m, w) => {
@@ -167,7 +177,7 @@ export function computePlatformReport(raw: RawInput, now: Date, months: number) 
     }, null);
     // Last active = latest of the owner's sign-in and the newest message in any workspace.
     const last = lastMsg && (!a.ownerLastLogin || lastMsg > a.ownerLastLogin) ? lastMsg : a.ownerLastLogin;
-    const paying = PAYING.has(a.status);
+    const paying = isPaying(a);
     const flags: Flag[] = [];
     if (a.status === "past_due") flags.push("payment_failed");
     if (paying && (!lastMsg || t - lastMsg.getTime() > RISK_DAYS * DAY)) flags.push("at_risk");
@@ -189,7 +199,7 @@ export function computePlatformReport(raw: RawInput, now: Date, months: number) 
       email: a.ownerEmail,
       plan: a.plan,
       status: a.status,
-      mrr: paying ? plan.price : 0,
+      mrr: paying ? monthlyPrice(a, raw.plans) : 0,
       createdAt: a.createdAt.toISOString(),
       workspaces: a.workspaceIds.length,
       connected: a.connectedWorkspaces,
@@ -209,7 +219,7 @@ export function computePlatformReport(raw: RawInput, now: Date, months: number) 
   accounts.sort((x, y) => y.messagesIn + y.messagesOut - (x.messagesIn + x.messagesOut) || y.mrr - x.mrr);
 
   // Headline numbers.
-  const payingAccounts = raw.accounts.filter((a) => PAYING.has(a.status));
+  const payingAccounts = raw.accounts.filter(isPaying);
   const mrr = planRows.reduce((s, p) => s + p.mrr, 0);
   // Trial conversion: accounts that signed up in the period and whose trial is over; share that ever paid.
   const cohort = raw.accounts.filter((a) => {
@@ -261,16 +271,16 @@ export function parseMonths(v: string | null | undefined) {
 export async function loadPlatformInput(now: Date, months: number): Promise<RawInput> {
   const periodStart = monthStart(monthList(now, months)[0]);
   const thisMonth = monthStart(monthKey(now));
-  const [accounts, payments, messages, lastMsgs, contacts, broadcasts, memberships] = await Promise.all([
+  const [accounts, payments, messages, lastMsgs, contacts, broadcasts, memberships, plans, prices] = await Promise.all([
     prisma.account.findMany({
       select: {
-        id: true, name: true, plan: true, status: true, createdAt: true, trialEndsAt: true, currentPeriodEnd: true,
+        id: true, name: true, plan: true, status: true, createdAt: true, trialEndsAt: true, currentPeriodEnd: true, razorpayMode: true, razorpayPlanId: true,
         owner: { select: { name: true, email: true, lastLoginAt: true } },
         workspaces: { select: { id: true, waPhoneNumberId: true } },
       },
     }),
     prisma.payment.findMany({
-      where: { status: "captured" },
+      where: { status: "captured", mode: "live" },
       select: { accountId: true, amount: true, createdAt: true, razorpayPaymentId: true, plan: true },
     }),
     prisma.message.groupBy({
@@ -286,6 +296,8 @@ export async function loadPlatformInput(now: Date, months: number): Promise<RawI
       _count: { _all: true },
     }),
     prisma.membership.findMany({ select: { userId: true, workspace: { select: { accountId: true } } } }),
+    loadPlans(),
+    paidPrices(),
   ]);
 
   const seats = new Map<string, Set<string>>();
@@ -298,6 +310,7 @@ export async function loadPlatformInput(now: Date, months: number): Promise<RawI
     Object.fromEntries(rows.map((r) => [r.workspaceId, val(r as never)])) as Record<string, T>;
 
   return {
+    plans,
     accounts: accounts.map((a) => ({
       id: a.id,
       name: a.name,
@@ -312,6 +325,8 @@ export async function loadPlatformInput(now: Date, months: number): Promise<RawI
       workspaceIds: a.workspaces.map((w) => w.id),
       connectedWorkspaces: a.workspaces.filter((w) => w.waPhoneNumberId).length,
       seats: seats.get(a.id)?.size ?? 0,
+      test: a.razorpayMode === "test",
+      pays: prices[a.razorpayPlanId ?? ""],
     })),
     payments,
     messages: messages.map((m) => ({ workspaceId: m.workspaceId, direction: m.direction, n: m._count._all })),
