@@ -3,13 +3,15 @@ import { isAdmin, requirePage } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { isLive } from "@/lib/whatsapp";
 import { broadcastAudience } from "@/lib/tags";
+import { audienceLabels, savedAudience } from "@/lib/audience";
+import { fmtPhone } from "@/lib/util";
 
 export const metadata = { title: "Broadcasts" };
 
 export default async function BroadcastsPage() {
-  const { workspace, membership } = await requirePage();
+  const { user, workspace, membership } = await requirePage();
   const live = isLive(workspace);
-  const [broadcasts, templates, audience] = await Promise.all([
+  const [broadcasts, templates, audience, stages, me] = await Promise.all([
     prisma.broadcast.findMany({
       where: { workspaceId: workspace.id },
       orderBy: { createdAt: "desc" },
@@ -22,6 +24,8 @@ export default async function BroadcastsPage() {
       select: { id: true, name: true, body: true, language: true, headerType: true },
     }),
     broadcastAudience(workspace.id),
+    prisma.stage.findMany({ where: { workspaceId: workspace.id }, orderBy: { position: "asc" }, select: { id: true, name: true } }),
+    prisma.user.findUniqueOrThrow({ where: { id: user.id }, select: { phone: true } }),
   ]);
   // Only the broadcasts shown: this uses the (broadcastId, status) index, where asking for "any
   // broadcast" read every message in the workspace.
@@ -36,7 +40,8 @@ export default async function BroadcastsPage() {
       canSend={isAdmin(membership.role)}
       sandbox={!live}
       templates={templates}
-      audienceAll={audience.total}
+      stages={stages}
+      myPhone={fmtPhone(me.phone)}
       tagCounts={audience.tagCounts}
       broadcasts={broadcasts.map((b) => {
         const s = (status: string) =>
@@ -47,7 +52,7 @@ export default async function BroadcastsPage() {
           id: b.id,
           name: b.name,
           template: b.template.name,
-          tag: b.tag,
+          audience: audienceLabels(savedAudience(b), stages),
           status: b.status,
           total: b.total,
           processed: b.processed,

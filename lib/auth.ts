@@ -86,6 +86,7 @@ export async function getSession() {
       isSuperAdmin: true,
       sessionVersion: true,
       disabledAt: true,
+      emailVerifiedAt: true,
       memberships: {
         include: { workspace: { include: { account: true } } },
         orderBy: { createdAt: "asc" },
@@ -101,7 +102,7 @@ export async function getSession() {
   const wsId = jar.get(WS_COOKIE)?.value;
   const membership = user.memberships.find((m) => m.workspaceId === wsId) ?? user.memberships[0] ?? null;
   return {
-    user: { id: user.id, name: user.name, email: user.email },
+    user: { id: user.id, name: user.name, email: user.email, emailVerified: !!user.emailVerifiedAt },
     memberships: user.memberships,
     membership,
     workspace: membership?.workspace ?? null,

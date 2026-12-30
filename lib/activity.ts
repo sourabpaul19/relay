@@ -87,6 +87,24 @@ export async function notify(
   return n;
 }
 
+/**
+ * Who hears about something in a workspace: the first candidate who is still on the team,
+ * otherwise the workspace owner, so nothing with nobody assigned goes unnoticed.
+ */
+export async function recipientFor(workspaceId: string, ...candidates: (string | null | undefined)[]) {
+  const members = await prisma.membership.findMany({
+    where: { workspaceId },
+    select: { userId: true, role: true },
+    orderBy: { createdAt: "asc" },
+  });
+  return pickRecipient(members, candidates);
+}
+
+export function pickRecipient(members: { userId: string; role: string }[], candidates: (string | null | undefined)[]) {
+  const chosen = candidates.find((id) => id && members.some((m) => m.userId === id));
+  return chosen ?? (members.find((m) => m.role === "owner") ?? members.find((m) => m.role === "admin") ?? members[0])?.userId ?? null;
+}
+
 async function notifyAssigned(workspaceId: string, contactId: string, userId: string, actor: Actor | null) {
   const c = await prisma.contact.findUnique({ where: { id: contactId }, select: { name: true, phone: true, lastMessagePreview: true } });
   if (!c) return;
@@ -118,10 +136,10 @@ export async function sendDueReminders(now = new Date()) {
     // Claim first so two schedulers (web + worker) never double-send.
     const claimed = await prisma.task.updateMany({ where: { id: t.id, remindedAt: null }, data: { remindedAt: now } });
     if (!claimed.count) continue;
-    const to = t.assigneeId ?? t.contact.assigneeId;
-    if (!to) continue;
     // Skip reminders that are more than a day old (e.g. the server was down): the task list already shows them as overdue.
     if (now.getTime() - t.dueAt.getTime() > 24 * 3600 * 1000) continue;
+    const to = await recipientFor(t.workspaceId, t.assigneeId, t.contact.assigneeId);
+    if (!to) continue;
     const contactName = t.contact.name || "+" + t.contact.phone;
     await notify(t.workspaceId, to, "task_due", `Follow-up due: ${t.title}`, contactName, `/inbox?c=${t.contactId}`);
     const list = emails.get(to) ?? [];

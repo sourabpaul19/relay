@@ -79,6 +79,41 @@ export function ResetPasswordForm({ token }: { token: string }) {
   );
 }
 
+export function VerifyEmailForm({ token }: { token: string }) {
+  const [email, setEmail] = useState("");
+  const { busy, err, onSubmit } = useSubmit(async () => {
+    setEmail((await api<{ email: string }>("/api/auth/verify", "POST", { token })).email);
+  });
+  return (
+    <AuthShell>
+      <h1>Confirm your email</h1>
+      {!token ? (
+        <div className="error">This link is incomplete. Open it from the email again, or sign in to get a new one.</div>
+      ) : email ? (
+        <>
+          <div className="success">{email} is confirmed. Thank you!</div>
+          <Link className="btn btn-primary" href="/dashboard">
+            Continue
+          </Link>
+        </>
+      ) : (
+        <form method="post" className="stack" onSubmit={onSubmit}>
+          <p className="muted">Press the button to confirm this email address is yours.</p>
+          {err && <div className="error">{err}</div>}
+          <button className="btn btn-primary" disabled={busy}>
+            {busy ? "Confirming…" : "Confirm email"}
+          </button>
+          {err && (
+            <Link href="/dashboard" className="small" style={{ textAlign: "center" }}>
+              Open the app
+            </Link>
+          )}
+        </form>
+      )}
+    </AuthShell>
+  );
+}
+
 type InviteInfo = { workspace: string; email: string; role: string; existingUser: boolean; signedInAs: string | null };
 
 export function AcceptInviteForm({ token, info }: { token: string; info: InviteInfo | null }) {

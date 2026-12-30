@@ -64,7 +64,7 @@ async function main() {
     });
     console.log(`Updated platform admin ${email}. Sign in at /admin/login.`);
   } else {
-    await prisma.user.create({ data: { email, name, isSuperAdmin: true, passwordHash } });
+    await prisma.user.create({ data: { email, name, isSuperAdmin: true, passwordHash, emailVerifiedAt: new Date() } });
     console.log(`Created platform admin ${email}. Sign in at /admin/login.`);
   }
 }

@@ -11,7 +11,8 @@ export async function api<T = Record<string, unknown>>(
     cache: "no-store",
   });
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((json as { error?: string }).error || `Request failed (${res.status})`);
+  // The status lets a form react to a particular refusal (e.g. 409 = that time is taken).
+  if (!res.ok) throw Object.assign(new Error((json as { error?: string }).error || `Request failed (${res.status})`), { status: res.status });
   return json as T;
 }
 

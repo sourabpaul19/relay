@@ -7,21 +7,33 @@ export const metadata: Metadata = { title: "Follow-ups" };
 
 export default async function TasksPage() {
   const { workspace, user } = await requirePage();
-  const tasks = await prisma.task.findMany({
-    where: {
-      workspaceId: workspace.id,
-      OR: [{ done: false }, { done: true, createdAt: { gte: new Date(Date.now() - 7 * 86400000) } }],
-    },
-    orderBy: [{ done: "asc" }, { dueAt: "asc" }],
-    include: {
-      contact: { select: { id: true, name: true, phone: true } },
-      assignee: { select: { name: true } },
-    },
-    take: 500,
-  });
+  const include = {
+    contact: { select: { id: true, name: true, phone: true } },
+    assignee: { select: { name: true } },
+  } as const;
+  const [open, done, members, contacts] = await Promise.all([
+    prisma.task.findMany({ where: { workspaceId: workspace.id, done: false }, orderBy: { dueAt: "asc" }, include, take: 500 }),
+    // By when it was ticked off, so an old follow-up doesn't vanish the moment it's done.
+    prisma.task.findMany({
+      where: { workspaceId: workspace.id, done: true, doneAt: { gte: new Date(Date.now() - 7 * 86400000) } },
+      orderBy: { doneAt: "desc" },
+      include,
+      take: 200,
+    }),
+    prisma.membership.findMany({ where: { workspaceId: workspace.id }, include: { user: { select: { id: true, name: true } } }, orderBy: { createdAt: "asc" } }),
+    prisma.contact.findMany({
+      where: { workspaceId: workspace.id },
+      select: { id: true, name: true, phone: true },
+      orderBy: { lastMessageAt: { sort: "desc", nulls: "last" } },
+      take: 1000,
+    }),
+  ]);
+  const tasks = [...open, ...done];
   return (
     <Tasks
       me={user.id}
+      members={members.map((m) => m.user)}
+      contacts={contacts}
       tasks={tasks.map((t) => ({
         id: t.id,
         title: t.title,

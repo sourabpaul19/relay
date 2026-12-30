@@ -1,6 +1,7 @@
 // Client for the official WhatsApp Business Cloud API (Meta Graph API).
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { decrypt } from "./crypto";
+import { UNREACHABLE } from "./waErrors";
 
 export type WaCreds = {
   waPhoneNumberId: string | null;
@@ -26,6 +27,11 @@ async function graph<T = Record<string, unknown>>(
     body: init?.form ?? (init?.body ? JSON.stringify(init.body) : undefined),
     cache: "no-store",
     signal: AbortSignal.timeout(30000),
+  }).catch((e) => {
+    // Never connected, so nothing was sent and it's safe to try again.
+    const code = (e as { cause?: { code?: string } }).cause?.code;
+    if (code && ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"].includes(code)) throw new Error(`${UNREACHABLE} (${code})`);
+    throw e;
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {

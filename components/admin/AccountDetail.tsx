@@ -191,13 +191,14 @@ export function AccountActions({ account: a, plans }: { account: Acc; plans: { i
   );
 }
 
-export function MemberActions({ user }: { user: { id: string; name: string; email: string; disabled: boolean } }) {
+export function MemberActions({ user }: { user: { id: string; name: string; email: string; disabled: boolean; verified: boolean } }) {
   const { run } = useAdminAction();
   const act = (action: string) => run(`/api/admin/users/${user.id}`, "POST", { action });
   return (
     <RowMenu
       items={[
         { label: "Email a password link", onClick: () => act("reset_link") },
+        { label: "Mark email as confirmed", hidden: user.verified, onClick: () => confirm(`Mark ${user.email} as confirmed? Only do this if you've checked it belongs to ${user.name}.`) && act("verify_email") },
         { label: "Sign out on all devices", onClick: () => act("sign_out") },
         { label: "Turn login off…", danger: true, hidden: user.disabled, onClick: () => confirm(`Turn off ${user.name}'s login (${user.email})? They are signed out now and can't sign in until you turn it back on.`) && act("disable") },
         { label: "Turn login back on", hidden: !user.disabled, onClick: () => act("enable") },

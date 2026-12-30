@@ -29,6 +29,10 @@ const nextConfig = {
   experimental: {
     serverActions: { bodySizeLimit: "2mb" },
   },
+  // Browsers and search engines also ask for this fixed address.
+  async rewrites() {
+    return [{ source: "/favicon.ico", destination: "/icon" }];
+  },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },

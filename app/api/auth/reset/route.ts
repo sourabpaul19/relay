@@ -12,7 +12,7 @@ export const POST = handler(async (req) => {
   if (!t || t.type !== "reset" || t.usedAt || t.expiresAt < new Date()) {
     throw new HttpError(400, "This reset link is invalid or has expired. Request a new one.");
   }
-  const user = await prisma.user.findUnique({ where: { id: t.userId }, select: { isSuperAdmin: true, disabledAt: true } });
+  const user = await prisma.user.findUnique({ where: { id: t.userId }, select: { isSuperAdmin: true, disabledAt: true, emailVerifiedAt: true } });
   if (!user || user.disabledAt) throw new HttpError(403, "This login has been turned off. Contact support.");
   if (user.isSuperAdmin && password.length < 12) throw new HttpError(400, "Admin passwords need at least 12 characters.");
   await prisma.$transaction([
@@ -20,7 +20,8 @@ export const POST = handler(async (req) => {
     // Bumping sessionVersion signs the user out on every other device.
     prisma.user.update({
       where: { id: t.userId },
-      data: { passwordHash: await hashPassword(password), sessionVersion: { increment: 1 } },
+      // The link arrived by email, so it also proves the address is theirs.
+      data: { passwordHash: await hashPassword(password), sessionVersion: { increment: 1 }, emailVerifiedAt: user.emailVerifiedAt ?? new Date() },
     }),
   ]);
   // Platform admins get an admin session; everyone else a customer one.

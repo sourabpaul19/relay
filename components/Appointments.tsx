@@ -3,11 +3,11 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { fmtPhone } from "@/lib/util";
+import ContactPicker, { type ContactOpt } from "./ContactPicker";
 import { Icon } from "./Icons";
-import { ApptForm, ApptMenu, ReminderLine, StatusBadge, isActive, useApptActions, type Appt, type ApptSettings } from "./AppointmentParts";
+import { ApptForm, ApptMenu, NoteLine, ReminderLine, StatusBadge, isActive, useApptActions, type Appt, type ApptNote, type ApptSettings } from "./AppointmentParts";
 
 type Member = { id: string; name: string };
-type ContactOpt = { id: string; name: string; phone: string };
 
 const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 function dayLabel(d: Date) {
@@ -37,7 +37,11 @@ export default function Appointments({
   timezone: string;
 }) {
   const router = useRouter();
-  const refresh = () => router.refresh();
+  const [note, setNote] = useState<ApptNote | null>(null);
+  const refresh = (n?: ApptNote) => {
+    setNote(n ?? null);
+    router.refresh();
+  };
   const actions = useApptActions(refresh);
   const [view, setView] = useState<"upcoming" | "attention" | "past">("upcoming");
   const [who, setWho] = useState<"all" | "mine">("all");
@@ -101,6 +105,8 @@ export default function Appointments({
           {Icon.plus} Book appointment
         </button>
       </div>
+
+      <NoteLine note={note} />
 
       <div className="tiles">
         <div className="card tile">
@@ -172,11 +178,12 @@ export default function Appointments({
                     contactId={a.contactId}
                     members={members}
                     me={me}
+                    settings={settings}
                     initial={a}
                     onCancel={() => setEditing("")}
-                    onDone={() => {
+                    onDone={(n) => {
                       setEditing("");
-                      refresh();
+                      refresh(n);
                     }}
                   />
                 </div>
@@ -196,6 +203,7 @@ export default function Appointments({
                       {a.staff && <> · with {a.staff.name}</>}
                       {a.location && <> · 📍 {a.location}</>}
                     </div>
+                    {a.notes && <small className="appt-notes">{a.notes}</small>}
                     <ReminderLine a={a} settings={settings} />
                     {actions.msg?.id === a.id && <small className={actions.msg.ok ? "ok-text" : "error small"}>{actions.msg.text}</small>}
                   </div>
@@ -207,7 +215,7 @@ export default function Appointments({
         </div>
       ))}
 
-      {booking && <BookModal contacts={contacts} members={members} me={me} onClose={() => setBooking(false)} onDone={() => { setBooking(false); refresh(); }} />}
+      {booking && <BookModal contacts={contacts} members={members} me={me} settings={settings} onClose={() => setBooking(false)} onDone={(n) => { setBooking(false); refresh(n); }} />}
     </div>
   );
 }
@@ -222,20 +230,18 @@ function BookModal({
   contacts,
   members,
   me,
+  settings,
   onClose,
   onDone,
 }: {
   contacts: ContactOpt[];
   members: Member[];
   me: string;
+  settings: ApptSettings;
   onClose: () => void;
-  onDone: () => void;
+  onDone: (note?: ApptNote) => void;
 }) {
-  const [q, setQ] = useState("");
   const [picked, setPicked] = useState<ContactOpt | null>(null);
-  const matches = contacts
-    .filter((c) => !q || `${c.name} ${c.phone}`.toLowerCase().includes(q.toLowerCase().replace(/[\s+]/g, "")) || c.name.toLowerCase().includes(q.toLowerCase()))
-    .slice(0, 8);
   return (
     <div className="modal-bg" onClick={onClose}>
       <div className="modal stack" onClick={(e) => e.stopPropagation()}>
@@ -243,29 +249,8 @@ function BookModal({
           <h2>Book an appointment</h2>
           <p className="muted small">The customer gets a WhatsApp reminder before it, with Confirm and Reschedule buttons.</p>
         </div>
-        {picked ? (
-          <div className="row appt-picked">
-            <span className="avatar-sm">{(picked.name || "#").slice(0, 1).toUpperCase()}</span>
-            <b>{picked.name || fmtPhone(picked.phone)}</b>
-            <span className="faint small">{fmtPhone(picked.phone)}</span>
-            <span className="spacer" />
-            <button className="btn btn-sm btn-ghost" onClick={() => setPicked(null)}>Change</button>
-          </div>
-        ) : (
-          <div className="stack" style={{ gap: 6 }}>
-            <input className="input" autoFocus placeholder="Search a customer by name or number" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Customer" />
-            <div className="appt-pick-list">
-              {matches.map((c) => (
-                <button key={c.id} type="button" onClick={() => setPicked(c)}>
-                  <b>{c.name || fmtPhone(c.phone)}</b>
-                  <span className="faint small">{fmtPhone(c.phone)}</span>
-                </button>
-              ))}
-              {!matches.length && <span className="faint small">No customer found. Customers appear here once they message you or are added in Contacts.</span>}
-            </div>
-          </div>
-        )}
-        {picked && <ApptForm contactId={picked.id} members={members} me={me} onCancel={onClose} onDone={onDone} />}
+        <ContactPicker contacts={contacts} picked={picked} onPick={setPicked} />
+        {picked && <ApptForm contactId={picked.id} members={members} me={me} settings={settings} onCancel={onClose} onDone={onDone} />}
       </div>
     </div>
   );

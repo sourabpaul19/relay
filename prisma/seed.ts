@@ -123,7 +123,7 @@ async function ensurePlatformAdmin() {
   await prisma.user.upsert({
     where: { email: ADMIN_EMAIL },
     update: { isSuperAdmin: true },
-    create: { email: ADMIN_EMAIL, name: "Platform Admin", isSuperAdmin: true, passwordHash: await bcrypt.hash("demo1234", 10) },
+    create: { email: ADMIN_EMAIL, name: "Platform Admin", isSuperAdmin: true, passwordHash: await bcrypt.hash("demo1234", 10), emailVerifiedAt: new Date() },
   });
   // Customer accounts never carry the platform admin flag (older demo data did).
   await prisma.user.updateMany({ where: { email: { not: ADMIN_EMAIL }, isSuperAdmin: true, memberships: { some: {} } }, data: { isSuperAdmin: false } });
@@ -136,7 +136,7 @@ async function main() {
     return;
   }
   const user = await prisma.user.create({
-    data: { email: EMAIL, name: "Priya Sharma", passwordHash: await bcrypt.hash("demo1234", 10) },
+    data: { email: EMAIL, name: "Priya Sharma", emailVerifiedAt: new Date(), passwordHash: await bcrypt.hash("demo1234", 10) },
   });
   // Agency account on the Growth plan, managing two client workspaces.
   const account = await prisma.account.create({
@@ -149,7 +149,7 @@ async function main() {
     },
   });
   const agent = await prisma.user.create({
-    data: { email: "agent@example.com", name: "Rahul Verma", passwordHash: await bcrypt.hash("demo1234", 10) },
+    data: { email: "agent@example.com", name: "Rahul Verma", emailVerifiedAt: new Date(), passwordHash: await bcrypt.hash("demo1234", 10) },
   });
 
   const bloom = await makeWorkspace(account.id, user.id, agent.id, "Bloom Bakery", {
@@ -275,7 +275,7 @@ async function main() {
 
   // A second customer on a free trial, so the admin panel has something to show.
   const other = await prisma.user.create({
-    data: { email: "owner@spicegarden.example", name: "Arjun Mehta", passwordHash: await bcrypt.hash("demo1234", 10) },
+    data: { email: "owner@spicegarden.example", name: "Arjun Mehta", emailVerifiedAt: new Date(), passwordHash: await bcrypt.hash("demo1234", 10) },
   });
   const trialAcc = await prisma.account.create({
     data: { name: "Spice Garden", ownerId: other.id, plan: "trial", status: "trialing", trialEndsAt: new Date(Date.now() + 4 * 86400000) },

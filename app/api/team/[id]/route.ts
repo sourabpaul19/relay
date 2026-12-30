@@ -29,6 +29,9 @@ export const DELETE = handler(async (req, { id }) => {
   if (m.userId === user.id) throw new HttpError(400, "You can't remove yourself.");
   await prisma.membership.delete({ where: { id } });
   await prisma.contact.updateMany({ where: { workspaceId: workspace.id, assigneeId: m.userId }, data: { assigneeId: null } });
+  await prisma.appointment.updateMany({ where: { workspaceId: workspace.id, staffId: m.userId, startsAt: { gt: new Date() } }, data: { staffId: null } });
+  // Their open follow-ups go to the customer's new owner, or the workspace owner.
+  await prisma.task.updateMany({ where: { workspaceId: workspace.id, assigneeId: m.userId, done: false }, data: { assigneeId: null } });
   await clearCache(workspace.id, "stats");
   await audit({ accountId: account.id, workspaceId: workspace.id, user, action: "member.removed", detail: m.user.email, req });
   return { ok: true };

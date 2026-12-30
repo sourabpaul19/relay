@@ -8,6 +8,8 @@ import * as wa from "./whatsapp";
 import { publish } from "./events";
 import { accountAccess } from "./plans";
 import { loadFile, saveFile, kindForMime, WA_AUDIO, WA_IMAGE, WA_VIDEO } from "./storage";
+import { optCommand } from "./optOut";
+import { MAX_ATTEMPTS, isTemporaryWaError } from "./waErrors";
 import { addTagTo, mediaLabel, renderTemplate, type MediaKind } from "./util";
 
 export const WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -57,6 +59,8 @@ type SendOpts = {
   /** Unique per workspace: a second send with the same id fails before anything reaches WhatsApp. */
   requestId?: string;
   replyTo?: Pick<Message, "id" | "waMessageId"> | null;
+  /** Sends this failed message again instead of adding a new one to the chat. */
+  resendId?: string;
 };
 
 /** The WhatsApp id to quote, if the quoted message really exists on WhatsApp (not a sandbox or internal one). */
@@ -68,7 +72,7 @@ async function deliver(
   input: { kind: string; body: string; templateName?: string; mediaId?: string } & SendOpts,
   send: () => Promise<string>
 ) {
-  const { replyTo, ...data } = input;
+  const { replyTo, resendId, ...data } = input;
   // Response-time tracking: a human reply ends the customer's wait.
   const human = !!data.senderId;
   const responseTimeSecs =
@@ -76,9 +80,20 @@ async function deliver(
       ? Math.max(0, Math.round((Date.now() - new Date(contact.waitingSince).getTime()) / 1000))
       : undefined;
 
-  const msg = await prisma.message.create({
-    data: { workspaceId: ws.id, contactId: contact.id, direction: "out", status: "queued", responseTimeSecs, replyToId: replyTo?.id, ...data },
-  });
+  let msg: { id: string };
+  if (resendId) {
+    // Only a failed message, and only once: a second run finds it "queued" already.
+    const again = await prisma.message.updateMany({
+      where: { id: resendId, contactId: contact.id, status: "failed" },
+      data: { status: "queued", error: null, waMessageId: null, createdAt: new Date(), body: data.body },
+    });
+    if (!again.count) throw new HttpError(409, "This message is already being sent.");
+    msg = { id: resendId };
+  } else {
+    msg = await prisma.message.create({
+      data: { workspaceId: ws.id, contactId: contact.id, direction: "out", status: "queued", responseTimeSecs, replyToId: replyTo?.id, ...data },
+    });
+  }
   const live = wa.isLive(ws);
   let update: { status: string; waMessageId?: string; error?: string };
   try {
@@ -198,21 +213,35 @@ export async function sendTemplate(
     ws,
     contact,
     { kind: "template", body, templateName: tpl.name, mediaId: needsMedia ? headerMedia!.id : undefined, ...rest },
-    async () =>
-      wa.sendTemplate(ws, contact.phone, {
-        name: tpl.name,
-        language: tpl.language,
-        bodyParams: vars,
-        buttonPayloads,
-        header: needsMedia
-          ? {
-              kind: tpl.headerType.toLowerCase() as "image" | "video" | "document",
-              waMediaId: await ensureWaMedia(ws, headerMedia!),
-              fileName: headerMedia!.fileName,
-            }
-          : undefined,
-      })
+    () => postTemplate(ws, contact.phone, tpl, vars, needsMedia ? headerMedia! : null, buttonPayloads)
   );
+}
+
+async function postTemplate(ws: Workspace, phone: string, tpl: Template, vars: string[], headerMedia: Media | null, buttonPayloads?: string[]) {
+  return wa.sendTemplate(ws, phone, {
+    name: tpl.name,
+    language: tpl.language,
+    bodyParams: vars,
+    buttonPayloads,
+    header: headerMedia
+      ? {
+          kind: tpl.headerType.toLowerCase() as "image" | "video" | "document",
+          waMediaId: await ensureWaMedia(ws, headerMedia),
+          fileName: headerMedia.fileName,
+        }
+      : undefined,
+  });
+}
+
+/** Sends a template straight to a team member's number, without a contact or a chat message. Does nothing in sandbox mode. */
+export async function sendTemplateCopy(
+  ws: Workspace,
+  to: Pick<Contact, "name" | "company" | "phone" | "email">,
+  tpl: Template,
+  variables: string[],
+  headerMedia: Media | null
+) {
+  if (wa.isLive(ws)) await postTemplate(ws, to.phone, tpl, variables.map((v) => personalize(v, to, ws)), headerMedia);
 }
 
 // ---------- Inbound ----------
@@ -352,7 +381,7 @@ export async function handleInbound(ws: Workspace, m: Inbound) {
     },
   });
 
-  const cmd = m.body.trim().toUpperCase();
+  const cmd = optCommand(m.body);
   const wasOptedOut = contact.optedOut;
   const now = new Date();
   contact = await prisma.contact.update({
@@ -377,7 +406,7 @@ export async function handleInbound(ws: Workspace, m: Inbound) {
     inbound: { name: contact.name || "+" + contact.phone, preview: preview(m.body) },
   });
   if (contact.optedOut !== wasOptedOut) {
-    await logActivity(ws.id, contact.id, contact.optedOut ? "opted_out" : "opted_in", `Replied ${cmd}`, { name: "Customer" });
+    await logActivity(ws.id, contact.id, contact.optedOut ? "opted_out" : "opted_in", `Replied “${preview(m.body).slice(0, 60)}”`, { name: "Customer" });
   }
 
   // "Confirm" / "Reschedule" answers to appointment reminders are handled here instead of by automations.
@@ -417,6 +446,18 @@ export async function handleStatus(ws: Pick<Workspace, "id">, s: {
       error: err ? statusErrorText(err) : undefined,
     },
   });
+  if (s.status === "failed" && msg.broadcastId && err && isTemporaryWaError(statusErrorText(err))) {
+    // The scheduler sends it again in a minute (lib/jobs.ts).
+    await prisma.broadcastRecipient.updateMany({
+      where: {
+        broadcastId: msg.broadcastId,
+        contactId: msg.contactId,
+        attempts: { lt: MAX_ATTEMPTS },
+        broadcast: { status: { in: ["sending", "sent"] } },
+      },
+      data: { status: "retry", retryAt: new Date(Date.now() + 60_000) },
+    });
+  }
   await clearCache(msg.workspaceId, "stats");
   publish({ workspaceId: msg.workspaceId, type: "status", contactId: msg.contactId });
 }

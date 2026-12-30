@@ -5,12 +5,14 @@ import { HttpError } from "@/lib/errors";
 import { newToken, requireApi } from "@/lib/auth";
 import { assertActive, assertLimit } from "@/lib/limits";
 import { appUrl, sendEmail } from "@/lib/email";
+import { assertVerified } from "@/lib/verify";
 import { audit } from "@/lib/audit";
 import { APP_NAME } from "@/lib/brand";
 
 export const POST = handler(async (req) => {
   const { workspace, account, user } = await requireApi(["owner", "admin"]);
   assertActive(account);
+  assertVerified(user, "invite your team");
   const b = await readBody(req);
   const email = str(b.email, 200).toLowerCase();
   const role = b.role === "admin" ? "admin" : "agent";

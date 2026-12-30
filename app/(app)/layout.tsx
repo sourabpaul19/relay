@@ -7,6 +7,8 @@ import { requirePage } from "@/lib/auth";
 import { isLive } from "@/lib/whatsapp";
 import { accountAccess, daysLeft } from "@/lib/plans";
 import { getPlan } from "@/lib/planStore";
+import { needsVerification } from "@/lib/verify";
+import VerifyBanner from "@/components/VerifyBanner";
 import { APP_NAME } from "@/lib/brand";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
@@ -59,6 +61,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       />
       <main className="main">
         {banner}
+        {needsVerification(s.user) && <VerifyBanner email={s.user.email} />}
         {children}
       </main>
       <CommandPalette isOwner={isOwner} />

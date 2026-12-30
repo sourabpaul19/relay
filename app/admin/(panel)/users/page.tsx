@@ -38,7 +38,7 @@ export default async function Users({ searchParams }: { searchParams: Promise<{ 
       skip: (page - 1) * PAGE_SIZE,
       take: PAGE_SIZE,
       select: {
-        id: true, name: true, email: true, createdAt: true, lastLoginAt: true, disabledAt: true,
+        id: true, name: true, email: true, createdAt: true, lastLoginAt: true, disabledAt: true, emailVerifiedAt: true,
         ownedAccounts: { select: { id: true } },
         memberships: { select: { role: true, workspace: { select: { name: true, account: { select: { id: true, name: true } } } } } },
       },
@@ -98,8 +98,8 @@ export default async function Users({ searchParams }: { searchParams: Promise<{ 
                   </td>
                   <td>{u.lastLoginAt ? ago(u.lastLoginAt) : <span className="faint">never</span>}</td>
                   <td>{fmtDate(u.createdAt)}</td>
-                  <td>{u.disabledAt ? <span className="badge red">Off</span> : <span className="badge green">On</span>}</td>
-                  <td className="r"><MemberActions user={{ id: u.id, name: u.name, email: u.email, disabled: !!u.disabledAt }} /></td>
+                  <td>{u.disabledAt ? <span className="badge red">Off</span> : <span className="badge green">On</span>}{!u.emailVerifiedAt && <> <span className="badge">Email not confirmed</span></>}</td>
+                  <td className="r"><MemberActions user={{ id: u.id, name: u.name, email: u.email, disabled: !!u.disabledAt, verified: !!u.emailVerifiedAt }} /></td>
                 </tr>
               );
             })}

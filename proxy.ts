@@ -1,8 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { isAppPage } from "@/lib/appPages";
 import { ADMIN_COOKIE, SESSION_COOKIE, readSession } from "@/lib/token";
 
 // /api/cron checks its own secret (CRON_SECRET).
-const PUBLIC_EXACT = ["/", "/login", "/signup", "/forgot-password", "/reset-password", "/invite", "/privacy", "/terms", "/api/cron"];
+const PUBLIC_EXACT = ["/", "/login", "/signup", "/forgot-password", "/reset-password", "/verify-email", "/invite", "/privacy", "/terms", "/api/cron"];
 const PUBLIC_PREFIX = ["/api/auth/", "/api/webhooks/", "/api/health", "/api/email/unsubscribe"];
 const UNSAFE = ["POST", "PUT", "PATCH", "DELETE"];
 
@@ -41,6 +42,9 @@ export async function proxy(req: NextRequest) {
   if (pathname.startsWith("/api/")) {
     return NextResponse.json({ error: "Not signed in" }, { status: 401 });
   }
+  // Not one of the app's pages: a public file such as the sitemap, or an address that doesn't exist (404).
+  if (!isAppPage(pathname)) return NextResponse.next();
+
   const url = req.nextUrl.clone();
   url.pathname = "/login";
   url.search = "";

@@ -30,7 +30,7 @@ export default async function AppointmentsPage() {
       appointments={JSON.parse(JSON.stringify(appointments))}
       members={members.map((m) => m.user)}
       contacts={contacts}
-      settings={{ on: workspace.apptRemindersOn, offsets: parseOffsets(workspace.apptReminderOffsets) }}
+      settings={{ on: workspace.apptRemindersOn, offsets: parseOffsets(workspace.apptReminderOffsets), updates: workspace.apptUpdatesOn }}
       timezone={workspace.timezone}
     />
   );

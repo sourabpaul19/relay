@@ -9,6 +9,8 @@ export const metadata: Metadata = {
   title: { default: `${APP_NAME}: WhatsApp CRM for small businesses and agencies`, template: `%s · ${APP_NAME}` },
   description: "Shared WhatsApp inbox, sales pipeline, broadcasts and automations for small businesses and agencies. Built on the official WhatsApp Business API.",
   metadataBase: new URL(appUrl()),
+  openGraph: { type: "website", siteName: APP_NAME },
+  twitter: { card: "summary_large_image" },
 };
 
 export const viewport: Viewport = {

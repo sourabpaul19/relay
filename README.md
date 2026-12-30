@@ -4,12 +4,13 @@ A sellable, multi-tenant WhatsApp CRM built on the **official WhatsApp Business 
 
 | Area | What's included |
 |---|---|
-| **Shared team inbox** | Real-time updates (server-sent events), assignment, open/pending/closed, internal notes, quick replies (type `/`), photos/video/documents both ways, delivery/read ticks, 24-hour window enforcement, STOP/START opt-out. |
+| **Shared team inbox** | Real-time updates (server-sent events), assignment, open/pending/closed, internal notes, quick replies (type `/`), photos/video/documents both ways, delivery/read ticks, 24-hour window enforcement, STOP/START opt-out, including common wording such as "stop promotions". |
 | **Contacts & pipeline** | Tags, deal value, CSV import and export, Kanban pipeline, follow-up reminders. |
-| **Broadcasts & templates** | Rich template editor (header, footer, buttons) with Meta submission and sync, broadcasts to tagged audiences with media headers, scheduling, live progress and cancel. Runs in a background queue. |
+| **Appointments** | Bookings with automatic WhatsApp reminders, optional messages to the customer when one is booked, moved or cancelled, and a warning when a team member is already busy. |
+| **Broadcasts & templates** | Rich template editor (header, footer, buttons) with Meta submission and sync, broadcasts by tags, pipeline stage and recent activity with media headers, a test send to yourself, scheduling, live progress and cancel. Temporary failures are retried automatically; a results page shows who received, read, replied or failed, and can send again to the failed ones. Runs in a background queue. |
 | **Automations** | Welcome message, keyword triggers (whole-word or exact), auto-tag, move stage, assign to a person or round-robin, away message outside business hours. |
 | **Analytics** | Conversations, new contacts, median first-response time, waiting-for-reply count, messages per day, per-agent performance, pipeline value. |
-| **SaaS** | Public landing page with pricing, sign-up with 14-day trial, plans with enforced limits, Razorpay subscriptions (checkout, renewals, failed-payment grace period, cancel), billing page with usage meters, email invites, password reset, audit log, separate platform admin console (overview, accounts, users, payments, reports, activity log, system health, admin team), agency white-label. |
+| **SaaS** | Public landing page with pricing, sign-up with 14-day trial, plans with enforced limits, Razorpay subscriptions (checkout, renewals, failed-payment grace period, cancel), billing page with usage meters, email invites, email confirmation at sign-up, password change and reset, audit log, separate platform admin console (overview, accounts, users, payments, reports, activity log, system health, admin team), agency white-label. |
 | **Production** | Postgres, Redis + BullMQ worker, Caddy auto-HTTPS, health checks, security headers, CSRF origin checks, rate limiting, encrypted WhatsApp tokens, webhook signature checks, nightly backup script, CI. |
 
 **Stack:** Next.js 16 (App Router) · React 19 · TypeScript · Prisma 7 (driver adapter `pg`) + PostgreSQL · Redis + BullMQ · Razorpay · Docker Compose + Caddy.

@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { api } from "@/lib/client";
 import { MyNotificationsCard, StaffTemplateCard, type TemplateOption } from "./NotificationSettings";
 import { AppointmentRemindersCard } from "./AppointmentSettings";
+import PasswordCard from "./PasswordCard";
 import WhatsAppSignup from "./WhatsAppSignup";
 import CopyField from "./CopyField";
 
@@ -64,6 +65,7 @@ function useAction() {
 export default function Settings(props: {
   canEdit: boolean;
   meId: string;
+  email: string;
   ws: Ws;
   webhook: Webhook;
   signup: Signup;
@@ -74,10 +76,11 @@ export default function Settings(props: {
   logs: Log[];
   templates: TemplateOption[];
   staffTemplateId: string | null;
-  appt: { on: boolean; offsets: number[]; templateId: string | null };
+  appt: { on: boolean; offsets: number[]; templateId: string | null; updates: boolean; updateTemplateId: string | null };
 }) {
   const { canEdit, ws } = props;
   const mine = <MyNotificationsCard live={ws.live} waNumber={ws.waDisplayNumber} />;
+  const password = <PasswordCard email={props.email} />;
   if (!canEdit) {
     return (
       <div className="page">
@@ -89,7 +92,10 @@ export default function Settings(props: {
         </div>
         <div className="settings-grid">
           {mine}
-          <div className="card">Only workspace owners and admins can change the workspace settings.</div>
+          <div className="settings-col">
+            {password}
+            <div className="card">Only workspace owners and admins can change the workspace settings.</div>
+          </div>
         </div>
       </div>
     );
@@ -110,9 +116,16 @@ export default function Settings(props: {
         </div>
         {mine}
         <StaffTemplateCard templates={props.templates} current={props.staffTemplateId} live={ws.live} />
-        <AppointmentRemindersCard on={props.appt.on} offsets={props.appt.offsets} templates={props.templates} current={props.appt.templateId} live={ws.live} />
+        <AppointmentRemindersCard on={props.appt.on} updates={props.appt.updates} updateTemplate={props.appt.updateTemplateId} offsets={props.appt.offsets} templates={props.templates} current={props.appt.templateId} live={ws.live} />
         <TeamCard members={props.members} invites={props.invites} meId={props.meId} />
-        {props.account ? <AccountCard account={props.account} /> : <div />}
+        {props.account ? (
+          <div className="settings-col">
+            <AccountCard account={props.account} />
+            {password}
+          </div>
+        ) : (
+          password
+        )}
         <div className="span-all">
           <ActivityCard logs={props.logs} />
         </div>

@@ -4,8 +4,8 @@ import { HttpError } from "@/lib/errors";
 import { requireApi } from "@/lib/auth";
 import { logActivity } from "@/lib/activity";
 import { publish } from "@/lib/events";
-import { bookingDetail, initialDone, parseOffsets } from "@/lib/appointments";
-import { APPT_INCLUDE, readAppt } from "@/lib/appointmentInput";
+import { bookingDetail, initialDone, parseOffsets, sendUpdate } from "@/lib/appointments";
+import { APPT_INCLUDE, assertFree, readAppt } from "@/lib/appointmentInput";
 
 /** GET ?from=&to= (ISO) or ?contactId= */
 export const GET = handler(async (req) => {
@@ -23,6 +23,7 @@ export const GET = handler(async (req) => {
   });
 });
 
+/** notifyCustomer: tell them on WhatsApp. allowOverlap: book even if the person is busy then. */
 export const POST = handler(async (req) => {
   const { workspace, user } = await requireApi();
   const b = await readBody(req);
@@ -30,20 +31,26 @@ export const POST = handler(async (req) => {
   if (!contact) throw new HttpError(404, "Contact not found.");
   const data = await readAppt(b, workspace.id);
   if (data.startsAt!.getTime() < Date.now() - 60_000) throw new HttpError(400, "That time has already passed.");
-  const appt = await prisma.appointment.create({
-    data: {
-      ...data,
-      title: data.title!,
-      startsAt: data.startsAt!,
-      staffId: data.staffId === undefined ? user.id : data.staffId,
-      workspaceId: workspace.id,
-      contactId: contact.id,
-      createdById: user.id,
-      remindersDone: initialDone(data.startsAt!, parseOffsets(workspace.apptReminderOffsets)),
-    },
-    include: APPT_INCLUDE,
+  const staffId = data.staffId === undefined ? user.id : data.staffId;
+  const appt = await prisma.$transaction(async (tx) => {
+    if (b.allowOverlap !== true) await assertFree(tx, workspace, { staffId, startsAt: data.startsAt!, durationMin: data.durationMin ?? 30 });
+    return tx.appointment.create({
+      data: {
+        ...data,
+        title: data.title!,
+        startsAt: data.startsAt!,
+        staffId,
+        workspaceId: workspace.id,
+        contactId: contact.id,
+        createdById: user.id,
+        remindersDone: initialDone(data.startsAt!, parseOffsets(workspace.apptReminderOffsets)),
+      },
+      include: APPT_INCLUDE,
+    });
   });
   await logActivity(workspace.id, contact.id, "appointment", bookingDetail("booked", appt, workspace.timezone), { userId: user.id, name: user.name });
+  // The booking stands even if the message can't be sent; the app shows why.
+  const customerMessage = b.notifyCustomer === true ? await sendUpdate({ ...appt, contact, workspace }, "booked") : null;
   publish({ workspaceId: workspace.id, type: "appointment", contactId: contact.id });
-  return appt;
+  return { ...appt, customerMessage };
 });
