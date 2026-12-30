@@ -1,11 +1,45 @@
 import { str } from "./api";
 import { prisma } from "./db";
 import { HttpError } from "./errors";
+import type { Prisma } from "./generated/prisma/client";
+import { whenText } from "./appointments";
 
 export const APPT_INCLUDE = {
   contact: { select: { id: true, name: true, phone: true, optedOut: true, lastInboundAt: true } },
   staff: { select: { id: true, name: true } },
 } as const;
+
+const DAY_MS = 24 * 3600 * 1000; // the longest an appointment can be
+
+/**
+ * Refuses a time when the person already has an appointment (409, so the app can offer "Book anyway").
+ * Call inside a transaction: the lock makes two people booking the same slot at once take turns.
+ */
+export async function assertFree(
+  tx: Prisma.TransactionClient,
+  ws: { id: string; timezone: string },
+  slot: { staffId: string | null; startsAt: Date; durationMin: number },
+  exceptId?: string
+) {
+  if (!slot.staffId) return;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`appt:${ws.id}:${slot.staffId}`}))`;
+  const start = slot.startsAt.getTime();
+  const near = await tx.appointment.findMany({
+    where: {
+      workspaceId: ws.id,
+      staffId: slot.staffId,
+      status: { in: ["scheduled", "confirmed"] },
+      startsAt: { gt: new Date(start - DAY_MS), lt: new Date(start + slot.durationMin * 60_000) },
+      ...(exceptId ? { id: { not: exceptId } } : {}),
+    },
+    orderBy: { startsAt: "asc" },
+    include: { staff: { select: { name: true } } },
+  });
+  const clash = near.find((a) => a.startsAt.getTime() + a.durationMin * 60_000 > start);
+  if (clash) {
+    throw new HttpError(409, `${clash.staff?.name ?? "This person"} already has “${clash.title}” on ${whenText(clash.startsAt, ws.timezone)} (${clash.durationMin} min).`);
+  }
+}
 
 export async function readAppt(b: Record<string, unknown>, workspaceId: string, partial = false) {
   const data: { title?: string; startsAt?: Date; durationMin?: number; location?: string; notes?: string; staffId?: string | null } = {};

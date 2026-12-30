@@ -26,7 +26,7 @@ export const POST = handler(async (req) => {
   const passwordHash = await hashPassword(randomBytes(32).toString("hex"));
   const user = existing
     ? await prisma.user.update({ where: { id: existing.id }, data: { name, isSuperAdmin: true, passwordHash, sessionVersion: { increment: 1 } } })
-    : await prisma.user.create({ data: { name, email, passwordHash, isSuperAdmin: true } });
+    : await prisma.user.create({ data: { name, email, passwordHash, isSuperAdmin: true, emailVerifiedAt: new Date() } });
   await sendPasswordLink(user, "admin_invite");
   await adminLog(s.user, { action: "admin.admin_added", targetType: "admin", targetId: user.id, targetLabel: email }, req);
   return { ok: true, message: `Invitation emailed to ${email}. The link works for 48 hours.` };

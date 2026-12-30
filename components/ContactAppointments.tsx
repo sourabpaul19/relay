@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { api } from "@/lib/client";
 import { fmtDateTime } from "@/lib/util";
-import { ApptForm, ApptMenu, ReminderLine, StatusBadge, isActive, useApptActions, type Appt, type ApptSettings } from "./AppointmentParts";
+import { ApptForm, ApptMenu, NoteLine, ReminderLine, StatusBadge, isActive, useApptActions, type Appt, type ApptNote, type ApptSettings } from "./AppointmentParts";
 
 /** "Appointments" section of the chat's side panel. */
 export default function ContactAppointments({
@@ -28,7 +28,12 @@ export default function ContactAppointments({
 }) {
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState("");
-  const actions = useApptActions(onChange);
+  const [note, setNote] = useState<ApptNote | null>(null);
+  const changed = (n?: ApptNote) => {
+    setNote(n ?? null);
+    onChange();
+  };
+  const actions = useApptActions(changed);
   const now = Date.now();
   const upcoming = appointments.filter((a) => new Date(a.startsAt).getTime() + a.durationMin * 60_000 > now && a.status !== "cancelled");
   const earlier = appointments.filter((a) => !upcoming.includes(a)).slice(0, 3);
@@ -46,12 +51,13 @@ export default function ContactAppointments({
           contactId={contactId}
           members={members}
           me={me}
+          settings={settings}
           initial={a}
           compact
           onCancel={() => setEditing("")}
-          onDone={() => {
+          onDone={(n) => {
             setEditing("");
-            onChange();
+            changed(n);
           }}
         />
       ) : (
@@ -64,6 +70,7 @@ export default function ContactAppointments({
             {fmtDateTime(a.startsAt)} · {a.durationMin} min{a.staff ? ` · ${a.staff.name}` : ""}
           </small>
           {a.location && <small className="faint">📍 {a.location}</small>}
+          {a.notes && <small className="appt-notes">{a.notes}</small>}
           <ReminderLine a={a} settings={settings} />
           {sandbox && isActive(a) && a.lastRemindedAt && (
             <div className="appt-sim">
@@ -87,6 +94,7 @@ export default function ContactAppointments({
           <button className="btn btn-sm btn-ghost" onClick={() => setAdding(true)}>+ Book</button>
         )}
       </h3>
+      <NoteLine note={note} />
       {upcoming.map(card)}
       {!upcoming.length && !adding && (
         <p className="faint small" style={{ margin: 0 }}>
@@ -99,10 +107,11 @@ export default function ContactAppointments({
           contactId={contactId}
           members={members}
           me={me}
+          settings={settings}
           onCancel={() => setAdding(false)}
-          onDone={() => {
+          onDone={(n) => {
             setAdding(false);
-            onChange();
+            changed(n);
           }}
         />
       )}

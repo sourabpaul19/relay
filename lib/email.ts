@@ -58,6 +58,7 @@ ${foot}
 </div></body></html>`;
 }
 
+/** Returns false when the mail server refused it; never throws. */
 export async function sendEmail(
   to: string,
   subject: string,
@@ -65,7 +66,7 @@ export async function sendEmail(
   paragraphs: string[],
   cta?: { label: string; url: string },
   extras: EmailExtras = {}
-) {
+): Promise<boolean> {
   const t = transporter();
   const text = [
     title,
@@ -79,7 +80,7 @@ export async function sendEmail(
     .join("\n\n");
   if (!t) {
     console.log(`\n[email] (SMTP_URL not set; not sent)\nTo: ${to}\nSubject: ${subject}\n${text}\n`);
-    return;
+    return true;
   }
   try {
     await t.sendMail({
@@ -92,7 +93,9 @@ export async function sendEmail(
         ? { list: { unsubscribe: { url: extras.unsubscribeUrl, comment: "Unsubscribe" } }, headers: { "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } }
         : {}),
     });
+    return true;
   } catch (e) {
     console.error("Email send failed", e);
+    return false;
   }
 }

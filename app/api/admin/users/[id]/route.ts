@@ -8,7 +8,7 @@ import { rateLimit } from "@/lib/ratelimit";
 
 export const POST = handler(async (req, { id }) => {
   const s = await requireSuperAdmin();
-  const user = await prisma.user.findUnique({ where: { id }, select: { id: true, name: true, email: true, isSuperAdmin: true, disabledAt: true } });
+  const user = await prisma.user.findUnique({ where: { id }, select: { id: true, name: true, email: true, isSuperAdmin: true, disabledAt: true, emailVerifiedAt: true } });
   if (!user) throw new HttpError(404, "User not found.");
   if (user.isSuperAdmin) throw new HttpError(400, "Manage platform admins on the Admin team page.");
   const action = str((await readBody(req)).action, 30);
@@ -34,6 +34,12 @@ export const POST = handler(async (req, { id }) => {
       await prisma.user.update({ where: { id }, data: { disabledAt: null } });
       await log("admin.user_enabled");
       return { ok: true, message: `${user.name} can sign in again.` };
+    // For when the emailed link can't reach them and support has checked the address another way.
+    case "verify_email":
+      if (user.emailVerifiedAt) return { ok: true, message: "That email is already confirmed." };
+      await prisma.user.update({ where: { id }, data: { emailVerifiedAt: new Date() } });
+      await log("admin.user_email_confirmed");
+      return { ok: true, message: `${user.email} is marked as confirmed.` };
     default:
       throw new HttpError(400, "Unknown action.");
   }

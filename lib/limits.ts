@@ -9,7 +9,7 @@ export function assertActive(account: Account) {
   if (!a.active) throw new HttpError(402, a.reason!);
 }
 
-const monthStart = () => {
+export const monthStart = () => {
   const d = new Date();
   return new Date(d.getFullYear(), d.getMonth(), 1);
 };

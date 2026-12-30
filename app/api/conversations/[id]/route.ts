@@ -67,7 +67,7 @@ export const GET = handler(async (req, { id }) => {
     hasOlder: older && limit < MAX_ROWS,
     tasks,
     appointments,
-    appointmentSettings: { on: workspace.apptRemindersOn, offsets: parseOffsets(workspace.apptReminderOffsets) },
+    appointmentSettings: { on: workspace.apptRemindersOn, offsets: parseOffsets(workspace.apptReminderOffsets), updates: workspace.apptUpdatesOn },
     activities: activities.reverse(),
     history: {
       received: count((s) => s.direction === "in"),

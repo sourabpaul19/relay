@@ -1,5 +1,5 @@
 // Follow-up reminder emails: one when a follow-up comes due, and a morning summary.
-// Both are per person and can be turned off from the menu under their name or with the link in the email.
+// Only sent to confirmed addresses. Both are per person and can be turned off from the menu under their name or with the link in the email.
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { prisma } from "./db";
 import { appUrl, sendEmail } from "./email";
@@ -70,7 +70,7 @@ export type DueTask = {
 export async function emailDueReminders(byUser: Map<string, DueTask[]>) {
   if (!byUser.size) return 0;
   const users = await prisma.user.findMany({
-    where: { id: { in: [...byUser.keys()] }, emailReminders: true },
+    where: { id: { in: [...byUser.keys()] }, emailReminders: true, emailVerifiedAt: { not: null } },
     select: { id: true, email: true, name: true, _count: { select: { memberships: true } } },
   });
   let sent = 0;
@@ -116,16 +116,17 @@ export async function sendMorningDigests(now = new Date(), force = false) {
   let cursor: string | undefined;
   for (;;) {
     const users = await prisma.user.findMany({
-      where: { OR: [{ emailDigest: true }, { whatsappDigest: true, phone: { not: "" } }], memberships: { some: {} } },
+      where: { OR: [{ emailDigest: true, emailVerifiedAt: { not: null } }, { whatsappDigest: true, phone: { not: "" } }], memberships: { some: {} } },
       select: {
         id: true,
         email: true,
         name: true,
         phone: true,
         emailDigest: true,
+        emailVerifiedAt: true,
         whatsappDigest: true,
         lastDigestOn: true,
-        memberships: { select: { workspace: { select: { id: true, name: true, timezone: true } } }, orderBy: { createdAt: "asc" } },
+        memberships: { select: { role: true, workspace: { select: { id: true, name: true, timezone: true } } }, orderBy: { createdAt: "asc" } },
       },
       orderBy: { id: "asc" },
       take: 500,
@@ -148,7 +149,12 @@ export async function sendMorningDigests(now = new Date(), force = false) {
           done: false,
           dueAt: { lt: endOfDay },
           workspaceId: { in: u.memberships.map((m) => m.workspace.id) },
-          OR: [{ assigneeId: u.id }, { assigneeId: null, contact: { assigneeId: u.id } }],
+          OR: [
+            { assigneeId: u.id },
+            { assigneeId: null, contact: { assigneeId: u.id } },
+            // Nobody is assigned: the workspace owner hears about it.
+            { assigneeId: null, contact: { assigneeId: null }, workspaceId: { in: u.memberships.filter((m) => m.role === "owner").map((m) => m.workspace.id) } },
+          ],
         },
         include: { contact: { select: { name: true, phone: true } }, workspace: { select: { name: true } } },
         orderBy: { dueAt: "asc" },
@@ -181,7 +187,7 @@ export async function sendMorningDigests(now = new Date(), force = false) {
           now
         ).catch((e) => console.error("WhatsApp morning summary error", e));
       }
-      if (!u.emailDigest) {
+      if (!u.emailDigest || !u.emailVerifiedAt) {
         sent++;
         continue;
       }

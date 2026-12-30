@@ -43,6 +43,7 @@ export default async function SettingsPage() {
     <Settings
       canEdit={canEdit}
       meId={user.id}
+      email={user.email}
       // Never send the access token to the browser, only whether one is saved.
       ws={{
         name: workspace.name,
@@ -77,7 +78,7 @@ export default async function SettingsPage() {
       }
       templates={templates.map((t) => ({ id: t.id, name: t.name, status: t.status, category: t.category, body: t.body, usable: t.headerType === "NONE" || t.headerType === "TEXT" }))}
       staffTemplateId={workspace.staffTemplateId}
-      appt={{ on: workspace.apptRemindersOn, offsets: parseOffsets(workspace.apptReminderOffsets), templateId: workspace.apptTemplateId }}
+      appt={{ on: workspace.apptRemindersOn, offsets: parseOffsets(workspace.apptReminderOffsets), templateId: workspace.apptTemplateId, updates: workspace.apptUpdatesOn, updateTemplateId: workspace.apptUpdateTemplateId }}
       logs={logs.map((l) => ({ id: l.id, at: l.createdAt.toISOString(), user: l.userName, action: l.action, detail: l.detail }))}
     />
   );

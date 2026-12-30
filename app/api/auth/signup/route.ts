@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { handler, readBody, str } from "@/lib/api";
 import { prisma } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
@@ -5,8 +6,7 @@ import { hashPassword, startSession, validatePassword } from "@/lib/auth";
 import { createAccount } from "@/lib/defaults";
 import { clientIp, rateLimit } from "@/lib/ratelimit";
 import { audit } from "@/lib/audit";
-import { appUrl, sendEmail } from "@/lib/email";
-import { APP_NAME } from "@/lib/brand";
+import { sendWelcomeEmail } from "@/lib/verify";
 import { TRIAL_DAYS } from "@/lib/plans";
 
 export const POST = handler(async (req) => {
@@ -28,15 +28,7 @@ export const POST = handler(async (req) => {
   const { account, workspace } = await createAccount(user.id, business);
   await startSession(user.id, workspace.id);
   await audit({ accountId: account.id, workspaceId: workspace.id, user, action: "account.created", req });
-  sendEmail(
-    email,
-    `Welcome to ${APP_NAME}`,
-    `Welcome, ${name.split(" ")[0]}!`,
-    [
-      `Your ${TRIAL_DAYS}-day free trial of ${APP_NAME} has started for ${business}.`,
-      "Next step: connect your WhatsApp Business number in Settings. Until then you can try everything in sandbox mode.",
-    ],
-    { label: "Open your dashboard", url: `${appUrl()}/dashboard` }
-  );
+  // After the response, so a slow mail server doesn't hold up sign-up (and Vercel doesn't cut it off).
+  after(() => sendWelcomeEmail(user, business, TRIAL_DAYS).catch((e) => console.error("Welcome email failed", e)));
   return { ok: true };
 });

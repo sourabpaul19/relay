@@ -49,6 +49,7 @@ export const ACTION_LABELS: Record<string, string> = {
   "admin.user_signed_out": "Signed a user out everywhere",
   "admin.user_disabled": "Turned off a login",
   "admin.user_enabled": "Turned a login back on",
+  "admin.user_email_confirmed": "Confirmed a user's email",
   "admin.admin_added": "Added a platform admin",
   "admin.admin_removed": "Removed a platform admin",
   "admin.plan_created": "Created a plan",

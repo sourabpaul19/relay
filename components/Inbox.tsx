@@ -814,7 +814,7 @@ function Thread({
                   </div>
                 )}
                 {m.automation && <div className="bubble-tag">⚡ {m.automation.name}</div>}
-                {m.appointmentId && m.direction === "out" && <div className="bubble-tag">📅 Appointment reminder</div>}
+                {m.appointmentId && m.direction === "out" && <div className="bubble-tag">📅 Appointment</div>}
                 {m.media && <MediaView media={m.media} out={m.direction === "out"} />}
                 {showBody && <Highlight text={m.body} q={term ? find.trim() : ""} />}
                 <div className="bubble-meta">

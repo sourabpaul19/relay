@@ -4,7 +4,7 @@
 // carry the appointment id, so a tap confirms the right booking.
 import type { Appointment, Contact, Workspace } from "./generated/prisma/client";
 import { prisma } from "./db";
-import { logActivity, notify } from "./activity";
+import { logActivity, notify, recipientFor } from "./activity";
 import { publish } from "./events";
 import { countVars } from "./util";
 import { sendButtons, sendTemplate, sendText, windowOpen } from "./messaging";
@@ -23,8 +23,14 @@ export const OFFSET_CHOICES = [
   { min: 30, label: "30 minutes before" },
 ];
 const MAX_OFFSET = 7 * 24 * 60;
-/** A reminder this late is skipped (e.g. the server was down): better none than a "2 hours before" message 10 minutes before. */
+/** Up to this late, a reminder counts as on time. */
 const STALE_MS = 45 * 60 * 1000;
+/** A later one (the scheduler didn't run) still goes out if the customer has at least this long: it names the real date and time. */
+const MIN_NOTICE_MS = 30 * 60 * 1000;
+/** A late reminder also covers one that would follow within this time, so the customer doesn't get two in a row. */
+const MERGE_MS = 60 * 60 * 1000;
+/** How far back to look for appointments that started before their reminder could go out. */
+const MISSED_LOOKBACK_MS = 24 * 3600 * 1000;
 
 export const SUGGESTED_APPT_TEMPLATE = {
   name: "appointment_reminder",
@@ -57,15 +63,40 @@ export function initialDone(startsAt: Date, offsets: number[], now = new Date())
   return offsets.filter((o) => startsAt.getTime() - o * 60_000 <= now.getTime()).join(",");
 }
 
-/** Which reminders are due now, and whether one should actually be sent (the latest due one, if not stale). */
+/**
+ * After reminders are switched on or new times are added in Settings: times that have already passed count as handled,
+ * so changing a setting never sends a burst of messages.
+ */
+export async function skipPassedOffsets(workspaceId: string, offsets: number[], now = new Date()) {
+  const list = await prisma.appointment.findMany({
+    where: { workspaceId, startsAt: { gt: new Date(now.getTime() - MISSED_LOOKBACK_MS), lte: new Date(now.getTime() + MAX_OFFSET * 60_000) } },
+    select: { id: true, startsAt: true, remindersDone: true },
+  });
+  for (const a of list) {
+    const done = [...new Set([...doneSet(a.remindersDone), ...parseOffsets(initialDone(a.startsAt, offsets, now))])].join(",");
+    if (done !== a.remindersDone) await prisma.appointment.updateMany({ where: { id: a.id, remindersDone: a.remindersDone }, data: { remindersDone: done } });
+  }
+}
+
+/**
+ * Which reminders to mark as handled now, which one to send (the latest due one), and whether it was missed:
+ * its time passed while the scheduler wasn't running and it's too late to be useful.
+ */
 export function dueReminders(a: Pick<Appointment, "startsAt" | "remindersDone">, offsets: number[], now = new Date()) {
   const done = doneSet(a.remindersDone);
   const start = a.startsAt.getTime();
   const due = offsets.filter((o) => !done.has(o) && start - o * 60_000 <= now.getTime());
-  if (!due.length || start <= now.getTime()) return { due, send: null as number | null };
+  const nothing = { due, send: null as number | null, missed: null as number | null };
+  if (!due.length) return nothing;
   const latest = Math.min(...due);
+  // One closer to the appointment was already handled, so this one no longer matters.
+  if ([...done].some((o) => o < latest)) return nothing;
+  const left = start - now.getTime();
   const late = now.getTime() - (start - latest * 60_000);
-  return { due, send: late <= STALE_MS ? latest : null };
+  if (left > 0 && late <= STALE_MS) return { ...nothing, send: latest };
+  if (left < MIN_NOTICE_MS) return { ...nothing, missed: latest };
+  const soon = offsets.filter((o) => o < latest && left - o * 60_000 <= MERGE_MS);
+  return { due: [...due, ...soon], send: latest, missed: null };
 }
 
 export function whenText(d: Date, tz: string) {
@@ -116,14 +147,75 @@ export function buttonPayloads(buttonsJson: string, apptId: string) {
 }
 
 type Full = Appointment & { contact: Contact; workspace: Workspace };
+export type SendResult = { ok: boolean; how?: "buttons" | "text" | "template"; error?: string };
 
-/** Sends one reminder now. Returns what happened, for the reminder status shown in the app. */
-export async function sendReminder(a: Full): Promise<{ ok: boolean; how?: "buttons" | "template"; error?: string }> {
+// ---------- "Booked", "moved" and "cancelled" messages ----------
+
+export type ApptChange = "booked" | "moved" | "cancelled";
+
+export function updateText(
+  kind: ApptChange,
+  a: Pick<Appointment, "title" | "startsAt" | "location">,
+  c: Pick<Contact, "name">,
+  ws: Pick<Workspace, "name" | "timezone">
+) {
+  const when = whenText(a.startsAt, ws.timezone);
+  const what = `Hi ${firstName(c)}, your *${a.title}* with ${ws.name}`;
+  if (kind === "cancelled") return `${what} on *${when}* has been cancelled.\n\nReply here if you'd like to book again.`;
+  return [
+    `${what} ${kind === "booked" ? "is booked for" : "has been moved to"} *${when}*.`,
+    a.location ? `📍 ${a.location}` : "",
+    "Reply here if you need to change it.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+/** {{1}} first name, {{2}} what, {{3}} business, {{4}} what happened, e.g. "booked for Mon, 21 Dec at 11:00 am". */
+export function updateParams(
+  kind: ApptChange,
+  a: Pick<Appointment, "title" | "startsAt" | "location">,
+  c: Pick<Contact, "name">,
+  ws: Pick<Workspace, "name" | "timezone">,
+  count: number
+) {
+  const when = whenText(a.startsAt, ws.timezone);
+  const place = a.location ? ` (${a.location})` : "";
+  const news = kind === "booked" ? `booked for ${when}${place}` : kind === "moved" ? `now on ${when}${place}` : `cancelled (it was on ${when})`;
+  const values = [firstName(c), a.title, ws.name, news].map((v) => oneLine(v, 300));
+  return Array.from({ length: count }, (_, i) => values[i] ?? "-");
+}
+
+/** Tells the customer their appointment was booked, moved or cancelled. */
+export async function sendUpdate(a: Full, kind: ApptChange): Promise<SendResult> {
   const { contact, workspace: ws } = a;
   if (contact.optedOut) return { ok: false, error: "Customer opted out of WhatsApp messages." };
   try {
     if (windowOpen(contact)) {
-      await sendButtons(
+      const msg = await sendText(ws, contact, updateText(kind, a, contact, ws), { appointmentId: a.id });
+      return msg.status === "failed" ? { ok: false, error: msg.error || "WhatsApp didn't accept the message." } : { ok: true, how: "text" };
+    }
+    if (!ws.apptUpdateTemplateId) {
+      return { ok: false, error: "The customer hasn't messaged in the last 24 hours, and no template for booking messages is chosen in Settings." };
+    }
+    const tpl = await prisma.template.findFirst({ where: { id: ws.apptUpdateTemplateId, workspaceId: ws.id } });
+    if (!tpl) return { ok: false, error: "The booking message template was deleted. Choose another in Settings." };
+    const msg = await sendTemplate(ws, contact, tpl, updateParams(kind, a, contact, ws, countVars(tpl.body)), { appointmentId: a.id });
+    return msg.status === "failed" ? { ok: false, error: msg.error || "WhatsApp didn't accept the message." } : { ok: true, how: "template" };
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+}
+
+// ---------- Reminders ----------
+
+/** Sends one reminder now. Returns what happened, for the reminder status shown in the app. */
+export async function sendReminder(a: Full): Promise<SendResult> {
+  const { contact, workspace: ws } = a;
+  if (contact.optedOut) return { ok: false, error: "Customer opted out of WhatsApp messages." };
+  try {
+    if (windowOpen(contact)) {
+      const msg = await sendButtons(
         ws,
         contact,
         reminderText(a, contact, ws),
@@ -133,6 +225,7 @@ export async function sendReminder(a: Full): Promise<{ ok: boolean; how?: "butto
         ],
         { appointmentId: a.id }
       );
+      if (msg.status === "failed") return { ok: false, error: msg.error || "WhatsApp didn't accept the message." };
       return { ok: true, how: "buttons" };
     }
     if (!ws.apptTemplateId) return { ok: false, error: "No reminder template chosen in Settings, and the customer hasn't messaged in the last 24 hours." };
@@ -156,37 +249,65 @@ export async function sendDueAppointmentReminders(now = new Date()) {
   if (running) return 0;
   running = true;
   try {
-    const list = await prisma.appointment.findMany({
-      where: {
-        status: { in: ACTIVE },
-        startsAt: { gt: now, lte: new Date(now.getTime() + MAX_OFFSET * 60_000) },
-        workspace: { apptRemindersOn: true },
-      },
-      include: { contact: true, workspace: true },
-      orderBy: { startsAt: "asc" },
-      take: 500,
-    });
     let sent = 0;
-    for (const a of list) {
-      const { due, send } = dueReminders(a, parseOffsets(a.workspace.apptReminderOffsets), now);
-      if (!due.length) continue;
-      // Claim first, so a second scheduler (web + worker) never sends the same reminder twice.
-      const done = [...doneSet(a.remindersDone), ...due].join(",");
-      const claimed = await prisma.appointment.updateMany({ where: { id: a.id, remindersDone: a.remindersDone }, data: { remindersDone: done } });
-      if (!claimed.count || send === null) continue;
-      const r = await sendReminder(a);
-      await prisma.appointment.update({
-        where: { id: a.id },
-        data: r.ok ? { lastRemindedAt: now, reminderError: "" } : { reminderError: r.error ?? "Not sent" },
+    let cursor: string | undefined;
+    for (;;) {
+      const list = await prisma.appointment.findMany({
+        where: {
+          status: { in: ACTIVE },
+          startsAt: { gt: new Date(now.getTime() - MISSED_LOOKBACK_MS), lte: new Date(now.getTime() + MAX_OFFSET * 60_000) },
+          workspace: { apptRemindersOn: true },
+        },
+        include: { contact: true, workspace: true },
+        orderBy: { id: "asc" },
+        take: 500,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
       });
-      publish({ workspaceId: a.workspaceId, type: "appointment", contactId: a.contactId });
-      if (r.ok) sent++;
-      else console.warn(`[appointments] Reminder for ${a.id} not sent: ${r.error}`);
+      sent += await sendFor(list, now);
+      if (list.length < 500) return sent;
+      cursor = list.at(-1)!.id;
     }
-    return sent;
   } finally {
     running = false;
   }
+}
+
+async function sendFor(list: Full[], now: Date) {
+  let sent = 0;
+  for (const a of list) {
+    const { due, send, missed } = dueReminders(a, parseOffsets(a.workspace.apptReminderOffsets), now);
+    if (!due.length) continue;
+    // Claim first, so a second scheduler (web + worker) never sends the same reminder twice.
+    const done = [...doneSet(a.remindersDone), ...due].join(",");
+    const claimed = await prisma.appointment.updateMany({ where: { id: a.id, remindersDone: a.remindersDone, startsAt: a.startsAt, status: a.status }, data: { remindersDone: done } });
+    // A customer who already confirmed doesn't need the missed one.
+    if (!claimed.count || (send === null && (missed === null || a.status === "confirmed"))) continue;
+    const r: SendResult =
+      send !== null ? await sendReminder(a) : { ok: false, error: `The “${offsetLabel(missed!)}” reminder came up while automatic reminders weren't running.` };
+    await prisma.appointment.update({
+      where: { id: a.id },
+      data: r.ok ? { lastRemindedAt: now, reminderError: "" } : { reminderError: r.error ?? "Not sent" },
+    });
+    publish({ workspaceId: a.workspaceId, type: "appointment", contactId: a.contactId });
+    if (r.ok) {
+      sent++;
+      continue;
+    }
+    console.warn(`[appointments] Reminder for ${a.id} not sent: ${r.error}`);
+    if (r.error === a.reminderError) continue; // the team already knows
+    const to = await recipientFor(a.workspaceId, a.staffId, a.contact.assigneeId);
+    if (to) {
+      await notify(
+        a.workspaceId,
+        to,
+        "appointment",
+        `${a.contact.name || "+" + a.contact.phone} wasn't reminded about ${a.title}`,
+        `${whenText(a.startsAt, a.workspace.timezone)}. ${r.error}`,
+        `/inbox?c=${a.contactId}`
+      ).catch((e) => console.error("Appointment notification failed", e));
+    }
+  }
+  return sent;
 }
 
 // ---------- Customer answers ----------
@@ -239,7 +360,7 @@ export async function handleAppointmentReply(ws: Workspace, contact: Contact, bo
   await logActivity(ws.id, contact.id, "appointment", action === "confirm" ? `confirmed “${appt.title}” on ${when}` : `asked to reschedule “${appt.title}” (${when})`, {
     name: "Customer",
   });
-  const to = appt.staffId ?? contact.assigneeId;
+  const to = await recipientFor(ws.id, appt.staffId, contact.assigneeId);
   if (to) {
     await notify(
       ws.id,

@@ -4,10 +4,12 @@ import { prisma } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { requireApi } from "@/lib/auth";
 import { assertActive, assertLimit } from "@/lib/limits";
-import { assertTemplateUsable, MEDIA_HEADERS } from "@/lib/messaging";
+import { audienceLabels, audienceWhere, EVERYONE, readAudience } from "@/lib/audience";
+import { readContent } from "@/lib/broadcastContent";
 import { enqueue } from "@/lib/queue";
+import { assertVerified } from "@/lib/verify";
+import { isLive } from "@/lib/whatsapp";
 import { audit } from "@/lib/audit";
-import { countVars, tagWhere } from "@/lib/util";
 import { readRequestId } from "@/lib/requestId";
 
 // Creates a broadcast and queues it (now, or at scheduledAt). Sending happens in the background worker.
@@ -17,6 +19,7 @@ export const maxDuration = 300;
 export const POST = handler(async (req) => {
   const { workspace, account, user } = await requireApi(["owner", "admin"]);
   assertActive(account);
+  if (isLive(workspace)) assertVerified(user, "send a broadcast"); // sandbox broadcasts reach nobody
   const b = await readBody(req);
   // The same request again (double click, retry after a dropped connection): answer with the first one.
   const requestId = readRequestId(b.requestId);
@@ -25,22 +28,15 @@ export const POST = handler(async (req) => {
   if (repeated) return repeated;
 
   const name = str(b.name, 100);
-  const tag = str(b.tag, 40);
   if (!name) throw new HttpError(400, "Give the broadcast a name.");
-  const tpl = await prisma.template.findFirst({ where: { id: str(b.templateId, 100), workspaceId: workspace.id } });
-  if (!tpl) throw new HttpError(400, "Choose a template.");
-  assertTemplateUsable(workspace, tpl);
-
-  const variables = (Array.isArray(b.variables) ? b.variables : []).map((v) => str(v, 500));
-  if (variables.length < countVars(tpl.body) || variables.slice(0, countVars(tpl.body)).some((v) => !v)) {
-    throw new HttpError(400, "Fill in every template variable.");
-  }
-  let headerMediaId: string | null = null;
-  if (MEDIA_HEADERS.includes(tpl.headerType)) {
-    const m = await prisma.media.findFirst({ where: { id: str(b.headerMediaId, 100), workspaceId: workspace.id } });
-    if (!m) throw new HttpError(400, `This template needs a ${tpl.headerType.toLowerCase()} header. Upload one.`);
-    headerMediaId = m.id;
-  }
+  const { tpl, variables, headerMedia } = await readContent(workspace, b);
+  // Tabs opened before audiences existed only send a tag.
+  const tag = str(b.tag, 40);
+  const audience = readAudience(b.audience ?? { ...EVERYONE, tags: tag ? [tag] : [] });
+  const stages = audience.stage
+    ? await prisma.stage.findMany({ where: { id: audience.stage, workspaceId: workspace.id }, select: { id: true, name: true } })
+    : [];
+  if (audience.stage && !stages.length) throw new HttpError(400, "That pipeline stage no longer exists. Choose the audience again.");
 
   let scheduledAt: Date | null = null;
   if (b.scheduledAt) {
@@ -50,9 +46,7 @@ export const POST = handler(async (req) => {
     if (scheduledAt.getTime() > Date.now() + 90 * 86400000) throw new HttpError(400, "Schedule within the next 90 days.");
   }
 
-  const total = await prisma.contact.count({
-    where: { workspaceId: workspace.id, optedOut: false, ...(tag ? tagWhere(tag) : {}) },
-  });
+  const total = await prisma.contact.count({ where: audienceWhere(workspace.id, audience) });
   if (!total) throw new HttpError(400, "No opted-in contacts match this audience.");
   await assertLimit(account, "broadcastsPerMonth", total);
 
@@ -63,9 +57,10 @@ export const POST = handler(async (req) => {
         workspaceId: workspace.id,
         name,
         templateId: tpl.id,
-        tag,
-        variables: JSON.stringify(variables.slice(0, countVars(tpl.body))),
-        headerMediaId,
+        tag: audience.tags[0] ?? "",
+        audience: JSON.stringify(audience),
+        variables: JSON.stringify(variables),
+        headerMediaId: headerMedia?.id,
         status: scheduledAt ? "scheduled" : "queued",
         scheduledAt,
         total,
@@ -86,7 +81,7 @@ export const POST = handler(async (req) => {
     workspaceId: workspace.id,
     user,
     action: scheduledAt ? "broadcast.scheduled" : "broadcast.sent",
-    detail: `${name}: ${tpl.name} to ${total} contacts${tag ? ` tagged ${tag}` : ""}`,
+    detail: `${name}: ${tpl.name} to ${total} contacts (${audienceLabels(audience, stages).join(", ") || "everyone"})`,
     req,
   });
   return broadcast;

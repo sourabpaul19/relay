@@ -6,7 +6,7 @@ import { encrypt } from "@/lib/crypto";
 import { audit } from "@/lib/audit";
 import { subscribeApp } from "@/lib/whatsapp";
 import { describeWaError } from "@/lib/waErrors";
-import { parseOffsets } from "@/lib/appointments";
+import { parseOffsets, skipPassedOffsets } from "@/lib/appointments";
 
 export const PATCH = handler(async (req) => {
   const { workspace, account, user } = await requireApi(["owner", "admin"]);
@@ -66,16 +66,18 @@ export const PATCH = handler(async (req) => {
     }
     data.staffTemplateId = id || null;
   }
-  if ("apptTemplateId" in b) {
-    const id = str(b.apptTemplateId, 40);
+  for (const k of ["apptTemplateId", "apptUpdateTemplateId"] as const) {
+    if (!(k in b)) continue;
+    const id = str(b[k], 40);
     if (id) {
       const t = await prisma.template.findFirst({ where: { id, workspaceId: workspace.id }, select: { headerType: true } });
       if (!t) throw new HttpError(404, "Template not found.");
       if (!["NONE", "TEXT"].includes(t.headerType)) throw new HttpError(400, "Pick a template without a photo, video or document header.");
     }
-    data.apptTemplateId = id || null;
+    data[k] = id || null;
   }
   if (typeof b.apptRemindersOn === "boolean") data.apptRemindersOn = b.apptRemindersOn;
+  if (typeof b.apptUpdatesOn === "boolean") data.apptUpdatesOn = b.apptUpdatesOn;
   if ("apptReminderOffsets" in b) {
     const offsets = parseOffsets(Array.isArray(b.apptReminderOffsets) ? b.apptReminderOffsets.join(",") : str(b.apptReminderOffsets, 100));
     if (!offsets.length) throw new HttpError(400, "Pick at least one reminder time.");
@@ -97,6 +99,13 @@ export const PATCH = handler(async (req) => {
   // Typing IDs or a token in by hand makes this a manual connection.
   if (b.disconnect !== true && ((data.waPhoneNumberId !== undefined && data.waPhoneNumberId !== workspace.waPhoneNumberId) || data.waAccessToken !== undefined)) {
     data.waConnectedVia = "manual";
+  }
+
+  // Before the new times take effect, so the scheduler never sees them as overdue.
+  if (data.apptRemindersOn === true || data.apptReminderOffsets !== undefined) {
+    const had = workspace.apptRemindersOn ? parseOffsets(workspace.apptReminderOffsets) : [];
+    const added = parseOffsets(String(data.apptReminderOffsets ?? workspace.apptReminderOffsets)).filter((o) => !had.includes(o));
+    if (added.length) await skipPassedOffsets(workspace.id, added);
   }
 
   let saved;

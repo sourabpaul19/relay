@@ -18,17 +18,21 @@ export const POST = handler(async (req) => {
     throw new HttpError(400, "This invite link is invalid or has expired. Ask your admin for a new one.");
   }
 
+  // The invite link was emailed to this address, so using it confirms it. Without email set up,
+  // admins pass the link on by hand and it proves nothing.
+  const emailVerifiedAt = process.env.SMTP_URL ? new Date() : null;
   let user = await prisma.user.findUnique({ where: { email: invite.email } });
   if (user) {
     const s = await getSession();
     if (s?.user.id !== user.id) {
       throw new HttpError(401, `Sign in as ${invite.email} first, then open the invite link again.`);
     }
+    if (!user.emailVerifiedAt && emailVerifiedAt) await prisma.user.update({ where: { id: user.id }, data: { emailVerifiedAt } });
   } else {
     const name = str(b.name, 100);
     if (!name) throw new HttpError(400, "Please enter your name.");
     user = await prisma.user.create({
-      data: { email: invite.email, name, passwordHash: await hashPassword(validatePassword(b.password)) },
+      data: { email: invite.email, name, passwordHash: await hashPassword(validatePassword(b.password)), emailVerifiedAt },
     });
   }
 

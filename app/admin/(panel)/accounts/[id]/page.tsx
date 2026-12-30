@@ -49,7 +49,7 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
       where: { workspaceId: { in: wsIds } },
       orderBy: { createdAt: "asc" },
       include: {
-        user: { select: { id: true, name: true, email: true, lastLoginAt: true, disabledAt: true, createdAt: true } },
+        user: { select: { id: true, name: true, email: true, lastLoginAt: true, disabledAt: true, emailVerifiedAt: true, createdAt: true } },
         workspace: { select: { name: true } },
       },
     }),
@@ -180,8 +180,8 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
                     <td><b>{u.name}</b>{u.id === a.ownerId && <span className="badge violet" style={{ marginLeft: 6 }}>owner</span>}<div className="faint small">{u.email}</div></td>
                     <td>{roles.join(", ")}</td>
                     <td>{u.lastLoginAt ? fmtDateTime(u.lastLoginAt) : <span className="faint">never</span>}</td>
-                    <td>{u.disabledAt ? <span className="badge red">Off since {fmtDate(u.disabledAt)}</span> : <span className="badge green">On</span>}</td>
-                    <td className="r"><MemberActions user={{ id: u.id, name: u.name, email: u.email, disabled: !!u.disabledAt }} /></td>
+                    <td>{u.disabledAt ? <span className="badge red">Off since {fmtDate(u.disabledAt)}</span> : <span className="badge green">On</span>}{!u.emailVerifiedAt && <> <span className="badge">Email not confirmed</span></>}</td>
+                    <td className="r"><MemberActions user={{ id: u.id, name: u.name, email: u.email, disabled: !!u.disabledAt, verified: !!u.emailVerifiedAt }} /></td>
                   </tr>
                 ))}
               </tbody>

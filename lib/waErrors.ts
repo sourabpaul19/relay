@@ -81,6 +81,24 @@ export function explainWaError(raw: string | null | undefined): WaErrorHelp | nu
   return h ? { code, ...h } : null;
 }
 
+/** A broadcast message is tried this many times in all when the trouble is temporary. */
+export const MAX_ATTEMPTS = 4;
+
+/** Starts the error when WhatsApp couldn't be reached at all, so nothing was sent (lib/whatsapp.ts). */
+export const UNREACHABLE = "Couldn't reach WhatsApp";
+
+const TEMPORARY = new Set([2, 4, 80007, 130429, 131000, 131016, 131056, 131057]);
+
+/**
+ * Worth sending again soon by itself. Only when it's certain the message didn't go out: a request
+ * that timed out may have arrived, and trying again could message the customer twice.
+ */
+export function isTemporaryWaError(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const code = waErrorCode(raw);
+  return raw.startsWith(UNREACHABLE) || (code !== null && (TEMPORARY.has(code) || code === 429 || code === 503));
+}
+
 /** One line for an error banner: the explanation when known, otherwise Meta's text. */
 export function describeWaError(raw: string | null | undefined): string {
   const e = explainWaError(raw);

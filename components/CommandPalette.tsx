@@ -150,7 +150,7 @@ export default function CommandPalette({ isOwner }: { isOwner: boolean }) {
       out.push({ group: "Templates", key: "t" + x.id, icon: Icon.template, title: x.name, sub: x.body.slice(0, 90), run: go("/templates") })
     );
     r?.broadcasts.forEach((b) =>
-      out.push({ group: "Broadcasts", key: "b" + b.id, icon: Icon.broadcast, title: b.name, sub: `${b.status} · ${b.total} recipients`, run: go("/broadcasts") })
+      out.push({ group: "Broadcasts", key: "b" + b.id, icon: Icon.broadcast, title: b.name, sub: `${b.status} · ${b.total} recipients`, run: go(`/broadcasts/${b.id}`) })
     );
     r?.tasks.forEach((x) =>
       out.push({

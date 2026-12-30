@@ -26,24 +26,40 @@ const SUGGESTED = {
   ],
 };
 
+const SUGGESTED_UPDATE = {
+  name: "appointment_update",
+  category: "UTILITY",
+  language: "en_US",
+  headerType: "NONE",
+  body: "Hi {{1}}, your {{2}} with {{3}} is {{4}}. Reply to this message if you have any questions.",
+  footer: "",
+  buttons: [],
+};
+
 /** Settings → Appointment reminders (admins). */
 export function AppointmentRemindersCard({
   on: initialOn,
   offsets: initialOffsets,
   templates,
   current,
+  updates: initialUpdates,
+  updateTemplate,
   live,
 }: {
   on: boolean;
   offsets: number[];
   templates: TemplateOption[];
   current: string | null;
+  updates: boolean;
+  updateTemplate: string | null;
   live: boolean;
 }) {
   const router = useRouter();
   const [on, setOn] = useState(initialOn);
   const [offsets, setOffsets] = useState(initialOffsets);
   const [tpl, setTpl] = useState(current ?? "");
+  const [updates, setUpdates] = useState(initialUpdates);
+  const [updTpl, setUpdTpl] = useState(updateTemplate ?? "");
   const [msg, setMsg] = useState<{ ok?: string; err?: string }>({});
   const usable = templates.filter((t) => t.usable);
   const chosen = templates.find((t) => t.id === tpl);
@@ -67,12 +83,13 @@ export function AppointmentRemindersCard({
     if (await save({ apptReminderOffsets: next }, "Reminder times saved.")) setOffsets(next);
   }
 
-  async function createSuggested() {
+  async function createSuggested(which: "reminder" | "update") {
     setMsg({});
     try {
-      const t = await api<{ id: string }>("/api/templates", "POST", { ...SUGGESTED, submit: live });
-      await api("/api/settings", "PATCH", { apptTemplateId: t.id });
-      setTpl(t.id);
+      const t = await api<{ id: string }>("/api/templates", "POST", { ...(which === "reminder" ? SUGGESTED : SUGGESTED_UPDATE), submit: live });
+      await api("/api/settings", "PATCH", which === "reminder" ? { apptTemplateId: t.id } : { apptUpdateTemplateId: t.id });
+      if (which === "reminder") setTpl(t.id);
+      else setUpdTpl(t.id);
       setMsg({
         ok: live
           ? "Template created and sent to WhatsApp for approval. Approval usually takes minutes to a few hours."
@@ -164,7 +181,7 @@ export function AppointmentRemindersCard({
       )}
       {!suggested && (
         <div>
-          <button type="button" className="btn btn-sm" onClick={createSuggested}>
+          <button type="button" className="btn btn-sm" onClick={() => createSuggested("reminder")}>
             {Icon.plus} Create the suggested template
           </button>
         </div>
@@ -173,6 +190,57 @@ export function AppointmentRemindersCard({
         Inside the 24-hour window the reminder is a free message with buttons. With a template, Meta charges a utility conversation. Customers who replied STOP
         never get reminders.
       </p>
+
+      <div className="row" style={{ alignItems: "flex-start", borderTop: "1px solid var(--line)", paddingTop: 14 }}>
+        <div style={{ flex: 1 }}>
+          <b>Tell customers about bookings</b>
+          <p className="muted small" style={{ margin: "4px 0 0" }}>
+            When you book or move an appointment, the option to tell the customer on WhatsApp starts ticked. You can untick it each time, and you choose
+            each time you cancel one.
+          </p>
+        </div>
+        <Switch
+          label="Tell customers about bookings"
+          on={updates}
+          onChange={async (v) => {
+            if (await save({ apptUpdatesOn: v }, v ? "Booking messages start ticked." : "Booking messages start unticked.")) setUpdates(v);
+          }}
+        />
+      </div>
+      <div className="grid2">
+        <label className="field">
+          Template for booking messages (when the customer hasn&apos;t written in 24 hours)
+          <select
+            className="select"
+            value={updTpl}
+            onChange={async (e) => {
+              const id = e.target.value;
+              if (await save({ apptUpdateTemplateId: id }, id ? "Template saved." : "Template removed.")) setUpdTpl(id);
+            }}
+          >
+            <option value="">None (only customers who wrote in the last 24 hours)</option>
+            {usable.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name} · {t.status.toLowerCase()}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="field">
+          Variables filled in
+          <div className="small muted" style={{ lineHeight: 1.6 }}>
+            <span className="mono">{"{{1}}"}</span> first name · <span className="mono">{"{{2}}"}</span> appointment · <span className="mono">{"{{3}}"}</span> your
+            business · <span className="mono">{"{{4}}"}</span> what happened, e.g. &ldquo;booked for Mon, 21 Dec at 11:00 am&rdquo;
+          </div>
+        </div>
+      </div>
+      {!templates.some((t) => t.name === SUGGESTED_UPDATE.name) && (
+        <div>
+          <button type="button" className="btn btn-sm" onClick={() => createSuggested("update")}>
+            {Icon.plus} Create the suggested booking template
+          </button>
+        </div>
+      )}
       {msg.err && <div className="error">{msg.err}</div>}
       {msg.ok && <div className="success">{msg.ok}</div>}
     </div>
